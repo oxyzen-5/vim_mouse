@@ -38,6 +38,7 @@ All keys pass through to your apps until you tap a hotkey on its own
 | Grid | Space | Left click; press again quickly for double / triple |
 | Grid | Shift + Space | Right click |
 | Grid | Alt + Space | Start a drag; pick the drop cell, Space drops |
+| Grid, mid-drag | tap Ctrl | Carry the drag into free mode (button stays down) to scroll or fine-tune; Space or Esc drops |
 | Grid | Backspace | Undo the last key |
 | Grid | tap Alt | Keep the pointer here and close |
 | Grid | tap Shift | Next monitor |
@@ -48,6 +49,16 @@ All keys pass through to your apps until you tap a hotkey on its own
 | Free | Space / r / e | Left / right / middle button (hold to drag) |
 | Free | m , . / | Scroll up, down, left, right |
 | Free | Esc, or tap Left Ctrl | Back to normal typing |
+
+## Known limits
+
+- **Open context menus own the keyboard (X11).** While a right-click menu is open the grid
+  cannot start ("Another app is holding the keyboard"). Use the menu's own keys
+  (arrows, Enter, the item's shortcut) or Esc it first. Popovers such as Rename work.
+- **Drags hover over folders.** A drag glides to the drop point and hovers briefly, as a
+  hand would, so pausing over a folder may let the file manager open it.
+- **Dragging selected text moves it.** Starting a drag on text that is already selected
+  drags that text; click once to clear the selection first.
 
 ## Configure
 

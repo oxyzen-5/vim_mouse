@@ -23,8 +23,10 @@ class Key(enum.Enum):
 
 
 class KeyCode:
-    def __init__(self, char):
+    def __init__(self, char, code=None):
         self.char = char
+        if code is not None:
+            self._vm_code = code          # what vim_mouse's X11 listener attaches
 
     def __eq__(self, other):
         return isinstance(other, KeyCode) and other.char == self.char

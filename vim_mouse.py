@@ -11,6 +11,7 @@ Grid      two letters pick a cell (row, column); the pointer jumps there.
           Space click (press again quickly for double / triple click)
           Shift+Space right click
           Alt+Space start a drag: pick the drop point, Space drops it
+          (tap Ctrl mid-drag to carry it into free mode and scroll)
           Backspace undo last key, tap Alt keep pointer here and close,
           tap Shift next monitor, tap Ctrl switch to free mode,
           Esc close and put the pointer back.
@@ -66,6 +67,8 @@ DEFAULT_CONFIG = {
         "click": "space",
         "right_click_modifier": "shift",        # hold while pressing click
         "drag_modifier": "alt",                 # hold while pressing click
+        "drag_glide_ms": 120,                   # drags move in steps, not jumps, so apps see them
+        "drop_wait_ms": 150,                    # hover over the drop point before releasing
         "move_only": "alt",                     # tap: keep pointer, close grid
         "next_monitor": "shift",                # tap
         "undo": "backspace",
@@ -149,6 +152,34 @@ def key_id(key):
         return _ALIASES.get(key.name, key.name)
     ch = getattr(key, "char", None)
     return ch.lower() if ch else None
+
+
+def phys_id(key):
+    """The physical key behind a pynput key, or None. Shift changes what a key is
+    called between its press and its release ('_' down, '-' up when Shift comes up
+    first), so releases are matched to presses by this instead of by name."""
+    code = getattr(key, "_vm_code", None)           # X11: hardware keycode, see KeycodeListener
+    if code is not None:
+        return ("x11", code)
+    if sys.platform == "win32" and getattr(key, "vk", None) is not None:
+        return ("vk", key.vk)                       # Windows virtual-key codes ignore Shift
+    return None
+
+
+def make_listener_class():
+    """pynput's X11 listener drops the hardware keycode; keep it on each key."""
+    base = keyboard.Listener
+    if not hasattr(base, "_event_to_key"):
+        return base
+
+    class KeycodeListener(base):
+        def _event_to_key(self, display, event):
+            key = super()._event_to_key(display, event)
+            if isinstance(key, keyboard.KeyCode):   # Key enum members are shared singletons
+                key._vm_code = getattr(event, "detail", None)
+            return key
+
+    return KeycodeListener
 
 
 # ----------------------------------------------------------------------------
@@ -512,6 +543,7 @@ class Controller(QObject):
         self.mode = "idle"            # idle | grid | free
         self.enabled = True
         self.held = set()
+        self.held_phys = {}           # physical key -> id it was pressed as
         self.tap = None               # (key id, press time) of a candidate tap
         self.gen = 0
         self.listener = None
@@ -524,6 +556,11 @@ class Controller(QObject):
         self.post_timer = QTimer(self)
         self.post_timer.setSingleShot(True)
         self.post_timer.timeout.connect(lambda: self._end_grid(restore=False))
+        self.motion = []              # queued drag steps: ("move", x, y) | ("wait", ms) | ("call", fn)
+        self.motion_timer = QTimer(self)
+        self.motion_timer.setSingleShot(True)
+        self.motion_timer.timeout.connect(self._run_motion)
+        self.dropping = False
 
         # free state
         self.vel = [0.0, 0.0]
@@ -550,7 +587,7 @@ class Controller(QObject):
         def on_release(key):
             self.key_event.emit(gen, key, False)
 
-        self.listener = keyboard.Listener(on_press=on_press, on_release=on_release)
+        self.listener = make_listener_class()(on_press=on_press, on_release=on_release)
         if hasattr(self.grab, "attach"):
             self.grab.attach(self.listener)
         self.listener.start()
@@ -574,7 +611,9 @@ class Controller(QObject):
     def _on_key(self, gen, key, pressed):
         if gen != self.gen or not self.enabled:
             return
-        kid = key_id(key)
+        kid, pid = key_id(key), phys_id(key)
+        if not pressed and pid in self.held_phys:
+            kid = self.held_phys.pop(pid)            # release under the name it was pressed as
         if kid is None:
             return
         now = time.monotonic()
@@ -583,6 +622,8 @@ class Controller(QObject):
             if not repeat:
                 self.tap = (kid, now) if kid in self.tap_keys and not self.held else None
                 self.held.add(kid)
+                if pid is not None:
+                    self.held_phys[pid] = kid
             self._press(kid, repeat)
         else:
             if kid not in self.held:
@@ -617,9 +658,12 @@ class Controller(QObject):
                 self.next_monitor()
             elif kid == self.g_move_only and not self.dragging:
                 self._end_grid(restore=False)
-            elif kid == self.hk_free and not self.dragging:
-                self._end_grid(restore=False)
-                self.enter_free()
+            elif kid == self.hk_free and not self.dropping:
+                if self.dragging:
+                    self._drag_to_free()
+                else:
+                    self._end_grid(restore=False)
+                    self.enter_free()
         elif self.mode == "free":
             if kid == self.hk_free:
                 self.exit_free()
@@ -647,7 +691,7 @@ class Controller(QObject):
         self.overlay.show_on(screens[self.screen_idx])
 
     def _grid_press(self, kid, repeat):
-        if repeat:
+        if repeat or self.dropping:
             return
         if self.post_click:
             if kid == self.g_click:
@@ -657,46 +701,125 @@ class Controller(QObject):
             return
         if kid == self.g_cancel:
             if self.dragging:
-                self.mouse.up("left")
-                self.dragging = False
-                self._end_grid(restore=False)
+                self._drop()                     # Esc drops where the pointer is
             else:
                 self._end_grid(restore=True)
         elif kid == self.g_undo:
-            pos = self.overlay.undo()
-            if pos:
-                self.mouse.move_to(*pos)
+            self._grid_move(self.overlay.undo())
         elif kid == self.g_click:
             self._grid_click()
         elif kid in self.g_sub_keys:
-            pos = self.overlay.select_sub(self.g_sub_keys.index(kid))
-            if pos:
-                self.mouse.move_to(*pos)
+            self._grid_move(self.overlay.select_sub(self.g_sub_keys.index(kid)))
         elif kid in self.g_keys:
-            pos = self.overlay.type_key(kid)
-            if pos:
-                self.mouse.move_to(*pos)
+            self._grid_move(self.overlay.type_key(kid))
+
+    def _grid_move(self, pos):
+        if not pos:
+            return
+        if self.dragging:
+            self._glide(*pos)
+        else:
+            self.mouse.move_to(*pos)
 
     def _grid_click(self):
         if self.dragging:
-            self.mouse.up("left")
-            self.dragging = False
-            self._end_grid(restore=False)
+            self._drop()
             return
         if self._held_mod(self.g_drag_mod) and not self.post_click:
+            x, y = self.mouse.position()
             self.mouse.down("left")
             self.dragging = True
+            # apps only treat a press as a drag (Chrome: as a text selection) once the
+            # pointer moves with the button down; a scroll before that drops it. Nudge
+            # out and back so the drag is live at once, even with no move before scrolling.
+            self.motion = [("move", x + d, y) for d in (4, 8, 12, 8, 4, 0)]
+            self._run_motion()
             self.overlay.reset()
-            self.notify.toast("DRAG - pick the drop point, Space drops, Esc drops here", "drag", 2500)
+            self.notify.toast("DRAG - pick the drop point, Space drops, Esc drops here, tap Ctrl to scroll", "drag", 2500)
             return
-        button = "right" if self._held_mod(self.g_right_mod) else "left"
+        if self._held_mod(self.g_right_mod):
+            # close first: a context menu (GTK) grabs the keyboard as it opens and
+            # closes again at once if vim_mouse still holds it
+            self._end_grid(restore=False)
+            self.mouse.click("right")
+            return
+        button = "left"
         self.overlay.hide()
         self.mouse.click(button)
         # stay in grid mode briefly so a repeated Space becomes a double / triple click
         self.post_click = True
         self.post_timer.start(self.cfg["multi_click_ms"])
 
+    # ---- drag motion ------------------------------------------------------------
+    # Apps only recognise a drag from pointer *motion* while the button is held.
+    # A single jump puts the pointer on the target in the very event that starts
+    # the drag, so the target never sees the drag enter and ignores the drop
+    # (file managers, toolbars, other windows). So drags glide in steps, and the
+    # drop wiggles and hovers on the target before the button goes up.
+    STEP_MS = 10
+
+    def _glide(self, x, y):
+        sx, sy = self.mouse.position()
+        n = max(1, self.cfg["grid"]["drag_glide_ms"] // self.STEP_MS)
+        self.motion = [("move", round(sx + (x - sx) * i / n), round(sy + (y - sy) * i / n))
+                       for i in range(1, n + 1)]
+        if not self.motion_timer.isActive():
+            self._run_motion()
+
+    def _motion_target(self):
+        moves = [m for m in self.motion if m[0] == "move"]
+        return moves[-1][1:] if moves else self.mouse.position()
+
+    def _run_motion(self):
+        while self.motion:
+            step = self.motion.pop(0)
+            if step[0] == "move":
+                self.mouse.move_to(step[1], step[2])
+                self.motion_timer.start(self.STEP_MS)
+                return
+            if step[0] == "wait":
+                self.motion_timer.start(step[1])
+                return
+            step[1]()
+
+    def _stop_motion(self, finish_moves=True):
+        """Cancel queued steps; with finish_moves, put the pointer where the glide was going."""
+        target = self._motion_target()
+        self.motion_timer.stop()
+        self.motion = []
+        if finish_moves:
+            self.mouse.move_to(*target)
+
+    def _drop(self):
+        self.dropping = True
+        self.overlay.hide()
+        x, y = self._motion_target()
+        self.motion += [("move", x + 3, y), ("move", x - 3, y), ("move", x, y),
+                        ("wait", self.cfg["grid"]["drop_wait_ms"]), ("call", self._finish_drop)]
+        if not self.motion_timer.isActive():
+            self._run_motion()
+
+    def _finish_drop(self):
+        self.mouse.up("left")
+        self.dragging = self.dropping = False
+        self._end_grid(restore=False)
+
+    def _drag_to_free(self):
+        """Carry a grid drag into free mode: the button stays down, hjkl move, m , . / scroll."""
+        self._stop_motion()
+        self.dragging = False
+        self._end_grid(restore=False)
+        self.enter_free()
+        if self.mode == "free":
+            self.buttons_down.add("left")
+            self.notify.toast("DRAG continues - hjkl move, m , . / scroll, Space or Esc drops",
+                              "drag", 2500)
+        else:
+            self.mouse.up("left")
+
     def _end_grid(self, restore):
+        self.motion_timer.stop()
+        self.motion = []
         self.post_timer.stop()
         self.post_click = False
         self.overlay.hide()
@@ -812,8 +935,9 @@ class Controller(QObject):
             self.exit_free()
         elif self.mode == "grid":
             if self.dragging:
+                self._stop_motion(finish_moves=False)
                 self.mouse.up("left")
-                self.dragging = False
+                self.dragging = self.dropping = False
             self._end_grid(restore=False)
 
     def set_enabled(self, enabled):

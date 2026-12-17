@@ -12,6 +12,8 @@ grid:
   click: space
   right_click_modifier: shift
   drag_modifier: alt
+  drag_glide_ms: 120
+  drop_wait_ms: 150
   move_only: alt
   next_monitor: shift
   undo: backspace

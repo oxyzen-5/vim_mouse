@@ -122,6 +122,14 @@ class Base(unittest.TestCase):
 
 
 class IdleTests(Base):
+    def test_shifted_key_released_under_other_name_does_not_stick(self):
+        # Shift+minus typed with Shift let go first: X11 reports '_' down, '-' up
+        self.press("shift"); self.ctl._on_key(self.ctl.gen, K.KeyCode("_", code=20), True)
+        self.release("shift"); self.ctl._on_key(self.ctl.gen, K.KeyCode("-", code=20), False)
+        self.assertEqual(self.ctl.held, set())
+        self.tap("shift")
+        self.assertEqual(self.ctl.mode, "grid")
+
     def test_starts_idle_and_passes_keys_through(self):
         self.assertEqual(self.ctl.mode, "idle")
         self.assertFalse(self.suppressing)
@@ -211,17 +219,106 @@ class GridTests(Base):
         self.type("b", "c")
         self.press("shift"); self.tap("space"); self.release("shift")
         self.assertIn(("click", "right"), self.mouse.calls)
+        self.assertEqual(self.ctl.mode, "idle")
+
+    def test_right_click_releases_keyboard_before_clicking(self):
+        seen = []
+        real = self.mouse.click
+        self.mouse.click = lambda b="left": (seen.append(self.grab.active), real(b))
+        self.type("b", "c")
+        self.press("shift"); self.tap("space"); self.release("shift")
+        self.assertEqual(seen, [False])                    # menu can take the keyboard
+
+    def start_drag(self):
+        self.type("b", "c")
+        start = self.mouse.pos
+        self.press("alt"); self.tap("space"); self.release("alt")
+        self.assertIn(("down", "left"), self.mouse.calls)
+        self.assertTrue(self.ctl.dragging)
+        QTest.qWait(150)                                   # let the start nudge finish
+        self.assertEqual(self.mouse.pos, start)
+
+    def test_drag_start_nudges_pointer_out_and_back(self):
+        self.start_drag()
+        i = self.mouse.calls.index(("down", "left"))
+        start = self.overlay.cell_center(1, 2)             # where the button went down
+        xs = [c[1] for c in self.mouse.calls[i + 1:] if c[0] == "move_to"]
+        self.assertGreaterEqual(max(xs) - start[0], 10)     # past the usual drag threshold
+        self.assertEqual(xs[-1], start[0])
+
+    def settle(self):
+        g = self.cfg["grid"]
+        QTest.qWait(g["drag_glide_ms"] + g["drop_wait_ms"] + 150)
 
     def test_alt_space_drags_to_second_cell(self):
-        self.type("b", "c")
-        self.press("alt"); self.tap("space"); self.release("alt")
-        self.assertEqual(self.mouse.calls[-1], ("down", "left"))
-        self.assertTrue(self.ctl.dragging)
+        self.start_drag()
         self.type("x", "y")
+        self.settle()
         self.assertEqual(self.mouse.calls[-1], ("move_to", *self.overlay.cell_center(23, 24)))
         self.tap("space")
+        self.assertEqual(self.ctl.mode, "grid")            # hovering before the drop
+        self.settle()
         self.assertEqual(self.mouse.calls[-1], ("up", "left"))
         self.assertEqual(self.ctl.mode, "idle")
+        self.assertFalse(self.ctl.dragging)
+
+    def test_drag_glides_in_steps_not_one_jump(self):
+        self.start_drag()
+        start = self.mouse.pos
+        n0 = len(self.mouse.calls)
+        self.type("x", "y")
+        self.settle()
+        moves = [c for c in self.mouse.calls[n0:] if c[0] == "move_to"]
+        self.assertGreaterEqual(len(moves), 5)
+        target = self.overlay.cell_center(23, 24)
+        self.assertEqual(moves[-1][1:], target)
+        # every step is a fraction of the way, none is the full jump
+        full = abs(target[0] - start[0]) + abs(target[1] - start[1])
+        step = abs(moves[0][1] - start[0]) + abs(moves[0][2] - start[1])
+        self.assertLess(step, full / 2)
+
+    def test_drop_wiggles_and_hovers_on_target(self):
+        self.start_drag()
+        self.type("x", "y")
+        self.tap("space")                                  # drop while still gliding
+        self.settle()
+        tx, ty = self.overlay.cell_center(23, 24)
+        tail = self.mouse.calls[-4:]
+        self.assertEqual(tail, [("move_to", tx + 3, ty), ("move_to", tx - 3, ty),
+                                ("move_to", tx, ty), ("up", "left")])
+
+    def test_keys_ignored_while_dropping(self):
+        self.start_drag()
+        self.type("x", "y")
+        self.tap("space")
+        self.type("a", "a")                                # must not retarget the drop
+        self.settle()
+        self.assertEqual(self.mouse.pos, self.overlay.cell_center(23, 24))
+        self.assertEqual(self.mouse.names().count("up"), 1)
+
+    def test_esc_mid_drag_drops_here(self):
+        self.start_drag()
+        here = self.mouse.pos
+        self.tap("esc")
+        self.settle()
+        self.assertEqual(self.mouse.calls[-1], ("up", "left"))
+        self.assertEqual(self.mouse.pos, here)             # not restored to the start
+        self.assertEqual(self.ctl.mode, "idle")
+
+    def test_ctrl_tap_carries_drag_into_free_mode(self):
+        self.start_drag()
+        self.type("x", "y")
+        self.tap("ctrl")
+        self.assertEqual(self.ctl.mode, "free")
+        self.assertEqual(self.mouse.pos, self.overlay.cell_center(23, 24))
+        self.assertIn("left", self.ctl.buttons_down)
+        self.assertNotIn(("up", "left"), self.mouse.calls)
+        self.tap(",")                                      # scroll while still holding
+        self.assertIn(("scroll", -1), self.mouse.calls)
+        self.tap("space")                                  # Space drops
+        QTest.qWait(100)
+        self.assertEqual(self.mouse.calls[-1], ("up", "left"))
+        self.assertNotIn("left", self.ctl.buttons_down)
 
     def test_esc_restores_pointer(self):
         self.type("b", "c", "esc")
