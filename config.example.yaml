@@ -1,0 +1,43 @@
+tap_threshold_ms: 250
+multi_click_ms: 350
+hotkeys:
+  grid: shift
+  free: ctrl
+grid:
+  rows: 26
+  cols: 26
+  keys: abcdefghijklmnopqrstuvwxyz
+  subgrid_keys: '123456789'
+  subgrid_size: 96
+  click: space
+  right_click_modifier: shift
+  drag_modifier: alt
+  move_only: alt
+  next_monitor: shift
+  undo: backspace
+  cancel: esc
+free:
+  left: h
+  down: j
+  up: k
+  right: l
+  boost:
+  - s
+  - d
+  - f
+  slow: a
+  click_left: space
+  click_right: r
+  click_middle: e
+  scroll_up: m
+  scroll_down: ','
+  scroll_left: .
+  scroll_right: /
+  exit: esc
+  base_speed: 900
+  boost_factor: 1.5
+  slow_factor: 0.25
+  easing: 0.2
+  scroll_speed: 12
+  auto_off_s: 0
+  tick_ms: 8
