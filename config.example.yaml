@@ -3,6 +3,7 @@ multi_click_ms: 350
 hotkeys:
   grid: shift
   free: ctrl
+  help: '?'
 grid:
   rows: 26
   cols: 26
@@ -43,3 +44,14 @@ free:
   scroll_speed: 12
   auto_off_s: 0
   tick_ms: 8
+theme:
+  style: dark
+  accent: '#ffd400'
+  free: '#00c878'
+  drag: '#ff8c00'
+  warn: '#e04848'
+  dim: 0.3
+  label_size: 1.0
+  animate_ms: 80
+  hud: true
+  ripples: true

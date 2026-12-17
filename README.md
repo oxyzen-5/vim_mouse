@@ -50,6 +50,24 @@ All keys pass through to your apps until you tap a hotkey on its own
 | Free | m , . / | Scroll up, down, left, right |
 | Free | Esc, or tap Left Ctrl | Back to normal typing |
 
+## What you see
+
+- **Grid**: each cell shows its two keys in bright letters (row, then column).
+  After the first key only that row stays lit, with its second letters enlarged. Picking a
+  cell opens a rounded 3x3 panel; a ring marks where the pointer will land.
+- **Pointer glide**: grid jumps ease to the target in about 80 ms so the eye can follow
+  (`theme.animate_ms`, 0 = jump). A click always waits for the pointer to arrive.
+- **Drags**: a dashed line runs from where the drag started to the drop point.
+- **Free mode HUD**: a ring around the pointer with a chip - `FREE`, `FREE · fast`,
+  `FREE · slow`, `DRAG` - and the buttons being held (`L`, `R`, `M`). Near a screen edge
+  the chip flips to stay visible.
+- **Click ripples**: a ring grows and fades where each click lands (yellow left, orange
+  right / drop, green free mode).
+- **Help sheet**: press `?` in grid or free mode (or "Key help" in the tray menu) for every
+  key, including any you remapped. `?` or Esc closes it.
+- **Themes**: the `theme` section of the config sets `style` (dark / light), the colours,
+  how much the grid dims the screen, label size, and turns the HUD and ripples on or off.
+
 ## Known limits
 
 - **Open context menus own the keyboard (X11).** While a right-click menu is open the grid
@@ -93,5 +111,6 @@ offscreen Qt, so they need only PyQt5 and PyYAML.
 | --- | --- |
 | `vim_mouse.py` | The app |
 | `config.example.yaml` | Default settings |
+| `CHANGELOG.md` | What changed in each version |
 | `tests/` | Behaviour tests and library stand-ins |
 | `archive/` | Retired prototypes (Tkinter v1-v7, Qt v1-v3, `monitors.py`, `paste.py`), kept for reference only |

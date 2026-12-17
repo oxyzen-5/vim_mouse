@@ -1,0 +1,33 @@
+# Changelog
+
+## v1.1.0 - 2026-12-18
+
+### New look and feedback
+- Grid labels: both keys bright; after the first key only that row stays lit, with its
+  second letters enlarged.
+- See-through 3x3 panel: thin outline, small outlined digits in the corners and a dot at
+  each landing point, so you can see exactly what you are aiming at.
+- The pointer glides to grid targets (`theme.animate_ms`); clicks wait for it to arrive.
+- Free mode HUD at the pointer: `FREE`, `FREE · fast`, `FREE · slow`, `DRAG`, plus held
+  buttons; flips near screen edges.
+- Click ripples, and a dashed line from a grid drag's start to the drop point.
+- `?` in grid or free mode (or tray "Key help") shows every key, remapped ones included.
+- Rounded banners; new `theme` config section (dark / light, colours, dimming, label size,
+  HUD and ripples on / off).
+- `--version`.
+
+### Fixes
+- Drops on other widgets (breadcrumbs, other windows) did nothing: grid drags now glide in
+  steps and hover before releasing (`drag_glide_ms`, `drop_wait_ms`).
+- Text selections that scrolled before moving were dropped by Chrome: drags nudge the pointer
+  as they start. Tap Ctrl mid-drag to carry it into free mode and scroll.
+- Typing a shifted symbol (`_`, `?`) and letting go of Shift first left a key "held" and
+  stopped every Shift / Ctrl tap: releases are now matched by physical key.
+- Right-click menus (GTK) closed at once: the grid now lets go of the keyboard before a
+  right click.
+- `load_config()` handed out the built-in defaults themselves, so changing a loaded config
+  changed the defaults.
+
+## v1.0.0
+
+- First version: Mouseless-style grid and free mode for Linux X11 and Windows.

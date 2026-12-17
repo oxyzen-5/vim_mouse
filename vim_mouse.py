@@ -27,6 +27,8 @@ on Linux, %APPDATA%\vim_mouse\config.yaml on Windows
 (`python vim_mouse.py --print-default-config` prints a starting file).
 Quit from the tray icon or with Ctrl+C in the terminal.
 """
+__version__ = "1.1.0"
+
 import copy
 import os
 import signal
@@ -37,8 +39,10 @@ from pathlib import Path
 import yaml
 from pynput import keyboard
 from pynput import mouse as pmouse
-from PyQt5.QtCore import QObject, QRect, QRectF, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QCursor, QFont, QIcon, QPainter, QPen, QPixmap
+from PyQt5.QtCore import (QEasingCurve, QObject, QPointF, QRect, QRectF, Qt, QTimer,
+                          QVariantAnimation, pyqtSignal)
+from PyQt5.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath,
+                         QPen, QPixmap)
 from PyQt5.QtWidgets import QAction, QApplication, QLabel, QMenu, QSystemTrayIcon, QWidget
 
 def default_config_path(platform=sys.platform):
@@ -57,6 +61,7 @@ DEFAULT_CONFIG = {
     "hotkeys": {
         "grid": "shift",          # tapped alone (left Shift)
         "free": "ctrl",           # tapped alone (left Ctrl)
+        "help": "?",              # in grid or free mode: show / hide the key sheet
     },
     "grid": {
         "rows": 26,
@@ -89,6 +94,18 @@ DEFAULT_CONFIG = {
         "auto_off_s": 0,          # leave free mode after this idle time; 0 = never
         "tick_ms": 8,
     },
+    "theme": {
+        "style": "dark",          # dark | light
+        "accent": "#ffd400",      # grid highlight and crosshair
+        "free": "#00c878",        # free mode
+        "drag": "#ff8c00",        # drags
+        "warn": "#e04848",        # warnings
+        "dim": 0.3,               # how much the grid darkens (or, light: whitens) the screen, 0..1
+        "label_size": 1.0,        # grid label scale
+        "animate_ms": 80,         # pointer glide to grid targets; 0 = jump
+        "hud": True,              # ring and status chip at the pointer in free mode
+        "ripples": True,          # ripple where a click lands
+    },
 }
 
 # Left-hand modifiers are reported under different names on different backends.
@@ -115,13 +132,13 @@ def _deep_merge(base, override):
 
 
 def load_config(path=CONFIG_PATH):
-    cfg = DEFAULT_CONFIG
+    cfg = copy.deepcopy(DEFAULT_CONFIG)     # callers may change it; the defaults must not
     if Path(path).is_file():
         try:
             cfg = _deep_merge(DEFAULT_CONFIG, yaml.safe_load(Path(path).read_text()) or {})
         except (yaml.YAMLError, OSError, AttributeError) as e:
             print(f"vim_mouse: ignoring bad config {path}: {e}", file=sys.stderr)
-            cfg = DEFAULT_CONFIG
+            cfg = copy.deepcopy(DEFAULT_CONFIG)
     g = cfg["grid"]
     if len(g["keys"]) < max(g["rows"], g["cols"]) or len(set(g["keys"])) != len(g["keys"]):
         print("vim_mouse: grid.keys must be unique and cover rows and cols; using defaults",
@@ -227,6 +244,44 @@ class Mouse:
 # ----------------------------------------------------------------------------
 # overlay and notifications (GUI thread only)
 # ----------------------------------------------------------------------------
+class Theme:
+    """Colours and sizes for everything vim_mouse draws, from the config's theme section."""
+
+    def __init__(self, cfg=None):
+        t = (cfg or DEFAULT_CONFIG).get("theme") or {}
+        d = DEFAULT_CONFIG["theme"]
+        self.dark = str(t.get("style", "dark")).lower() != "light"
+
+        def color(key):
+            c = QColor(str(t.get(key, d[key])))
+            return c if c.isValid() else QColor(d[key])
+
+        self.accent, self.free, self.drag, self.warn = (color(k) for k in ("accent", "free", "drag", "warn"))
+        try:
+            dim = min(max(float(t.get("dim", d["dim"])), 0.0), 1.0)
+            self.label_scale = min(max(float(t.get("label_size", d["label_size"])), 0.5), 2.0)
+        except (TypeError, ValueError):
+            dim, self.label_scale = d["dim"], d["label_size"]
+        self.tint = QColor(0, 0, 0, int(255 * dim)) if self.dark else QColor(255, 255, 255, int(255 * dim))
+        self.ink = QColor(242, 242, 242) if self.dark else QColor(28, 28, 32)
+        self.panel = QColor(22, 22, 26, 232) if self.dark else QColor(250, 250, 252, 240)
+        self.line = QColor(255, 255, 255, 26) if self.dark else QColor(0, 0, 0, 30)
+
+    @staticmethod
+    def alpha(c, a):
+        c = QColor(c)
+        c.setAlpha(int(a))
+        return c
+
+    def kind(self, kind):
+        return {"grid": self.accent, "free": self.free, "drag": self.drag,
+                "warn": self.warn}.get(kind, self.ink)
+
+    @staticmethod
+    def css(c, a=None):
+        return f"rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha() if a is None else a})"
+
+
 _OVERLAY_FLAGS = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
                   | Qt.X11BypassWindowManagerHint | Qt.WindowTransparentForInput)
 
@@ -238,10 +293,13 @@ class GridOverlay(QWidget):
         super().__init__(None, _OVERLAY_FLAGS)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.theme = Theme(cfg)
+        self.drag_from = None   # global point a grid drag started at, drawn as a line
         g = cfg["grid"]
         self.rows, self.cols = g["rows"], g["cols"]
         self.keys = g["keys"].lower()
         self.sub_size = g["subgrid_size"]
+        self.sub_keys = [str(k).upper() for k in g["subgrid_keys"]]
         self.reset()
 
     # -- selection state -------------------------------------------------
@@ -321,74 +379,187 @@ class GridOverlay(QWidget):
         return int(r.x() + (i % 3 + 0.5) * step), int(r.y() + (i // 3 + 0.5) * step)
 
     # -- drawing ------------------------------------------------------------
+    def target(self):
+        """Where the pointer goes for the current selection (global), or None."""
+        if self.cell is None:
+            return None
+        return self.sub_center(self.sub) if self.sub is not None else self.cell_center(*self.cell)
+
     def paintEvent(self, _event):
+        t = self.theme
         p = QPainter(self)
-        p.setRenderHint(QPainter.TextAntialiasing)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
         w, h = self.width(), self.height()
         cw, ch = w / self.cols, h / self.rows
-        p.fillRect(self.rect(), QColor(0, 0, 0, 70))
+        origin = self.geometry().topLeft()
+        p.fillRect(self.rect(), t.tint)
 
-        p.setPen(QPen(QColor(90, 90, 90, 160), 1))
+        p.setPen(QPen(t.line, 1))
         for c in range(1, self.cols):
             p.drawLine(round(c * cw), 0, round(c * cw), h)
         for r in range(1, self.rows):
             p.drawLine(0, round(r * ch), w, round(r * ch))
 
+        px = max(9.0, min(cw / 2.6, ch * 0.5) * t.label_scale)
         font = QFont()
         font.setBold(True)
-        font.setPixelSize(max(9, int(min(cw / 2.6, ch * 0.5))))
-        p.setFont(font)
+        font.setPixelSize(int(px))
+        big = QFont(font)
+        big.setPixelSize(int(px * 1.45))
+        fm, fm_big = QFontMetricsF(font), QFontMetricsF(big)
         row_sel = self.keys.index(self.prefix) if self.prefix else None
-        bright, dim, hot = QColor(235, 235, 235, 230), QColor(130, 130, 130, 110), QColor(255, 220, 0)
+
+        if row_sel is not None:
+            band = QPainterPath()
+            band.addRoundedRect(QRectF(2, row_sel * ch + 1, w - 4, ch - 2), 6, 6)
+            p.fillPath(band, t.alpha(t.accent, 46))
+
+        faint, row_ink, col_ink = t.alpha(t.ink, 38), t.alpha(t.ink, 245), t.alpha(t.ink, 245)
+        # keep labels out from under the 3x3 panel so the page behind it stays clear
+        clear = QRectF(self.sub_rect().translated(-origin)).adjusted(-4, -4, 4, 4) if self.cell else None
         for r in range(self.rows):
             for c in range(self.cols):
                 if self.cell == (r, c):
                     continue
-                if row_sel is None:
-                    p.setPen(bright)
+                rect = QRectF(c * cw, r * ch, cw, ch)
+                if clear is not None and clear.intersects(rect):
+                    continue
+                a, b = self.keys[r].upper(), self.keys[c].upper()
+                if row_sel is None:                      # both letters bright
+                    self._two_tone(p, font, fm, rect, a, b, row_ink, col_ink)
+                elif r == row_sel:                       # only the second key matters now
+                    p.setFont(big)
+                    p.setPen(t.accent)
+                    p.drawText(self._baseline(fm_big, rect, b), b)
                 else:
-                    p.setPen(hot if r == row_sel else dim)
-                p.drawText(QRectF(c * cw, r * ch, cw, ch), Qt.AlignCenter,
-                           (self.keys[r] + self.keys[c]).upper())
+                    self._two_tone(p, font, fm, rect, a, b, faint, faint)
 
+        target = self.target()
         if self.cell is not None:
             r, c = self.cell
-            p.fillRect(QRectF(c * cw, r * ch, cw, ch), QColor(255, 220, 0, 60))
-            sr = self.sub_rect().translated(-self.geometry().topLeft())
-            p.fillRect(sr, QColor(20, 20, 20, 240))
+            cell = QPainterPath()                        # outline only: no tint over the target
+            cell.addRoundedRect(QRectF(c * cw + 1, r * ch + 1, cw - 2, ch - 2), 5, 5)
+            p.setPen(QPen(t.alpha(t.accent, 170), 1.5, Qt.DashLine))
+            p.drawPath(cell)
+
+            # see-through 3x3 panel: you must see what you are aiming at
+            sr = QRectF(self.sub_rect().translated(-origin))
+            mark = t.drag if self.drag_from is not None else t.accent
+            panel = QPainterPath()
+            panel.addRoundedRect(sr, 8, 8)
+            p.fillPath(panel, t.alpha(t.tint, 40))
             step = sr.width() / 3
-            font.setPixelSize(max(10, int(step * 0.45)))
-            p.setFont(font)
+            p.setPen(QPen(QColor(0, 0, 0, 110), 3))       # dark under-stroke: lines show on any page
+            p.drawPath(panel)
+            p.setPen(QPen(t.alpha(mark, 230), 1.5))
+            p.drawPath(panel)
+            for k in (1, 2):
+                for pen in (QPen(QColor(0, 0, 0, 90), 2.5), QPen(t.alpha(mark, 150), 1)):
+                    p.setPen(pen)
+                    p.drawLine(QPointF(sr.x() + k * step, sr.y() + 3), QPointF(sr.x() + k * step, sr.bottom() - 3))
+                    p.drawLine(QPointF(sr.x() + 3, sr.y() + k * step), QPointF(sr.right() - 3, sr.y() + k * step))
+
+            sub_font = QFont(font)
+            sub_font.setPixelSize(max(9, int(step * 0.3)))
+            sfm = QFontMetricsF(sub_font)
             for i in range(9):
-                cell = QRectF(sr.x() + (i % 3) * step, sr.y() + (i // 3) * step, step, step)
-                if self.sub == i:
-                    p.fillRect(cell, QColor(255, 220, 0, 90))
-                p.setPen(QPen(QColor(90, 90, 90, 200), 1))
-                p.drawRect(cell)
-                p.setPen(QColor(255, 90, 90))
-                p.drawText(cell, Qt.AlignCenter, str(i + 1))
+                box = QRectF(sr.x() + (i % 3) * step, sr.y() + (i // 3) * step, step, step)
+                centre = box.center()
+                if self.sub == i:                         # chosen box: outline + ring, no fill
+                    hl = QPainterPath()
+                    hl.addRoundedRect(box.adjusted(2, 2, -2, -2), 5, 5)
+                    p.setPen(QPen(mark, 2.5))
+                    p.drawPath(hl)
+                    p.setPen(QPen(QColor(0, 0, 0, 150), 4))
+                    p.drawEllipse(centre, 7, 7)
+                    p.setPen(QPen(mark, 2))
+                    p.drawEllipse(centre, 7, 7)
+                # landing dot: exactly where this digit puts the pointer
+                p.setPen(QPen(QColor(0, 0, 0, 170), 1.5))
+                p.setBrush(mark if self.sub == i else t.alpha(t.ink, 230))
+                p.drawEllipse(centre, 2.5, 2.5)
+                p.setBrush(Qt.NoBrush)
+                # small outlined digit in the top-left corner, clear of the dot
+                label = self.sub_keys[i] if i < len(self.sub_keys) else str(i + 1)
+                path = QPainterPath()
+                path.addText(QPointF(box.x() + 4, box.y() + 4 + sfm.ascent()), sub_font, label)
+                p.setPen(QPen(QColor(0, 0, 0, 200), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.drawPath(path)
+                p.fillPath(path, mark if self.sub == i else QColor(255, 255, 255))
+
+        if self.drag_from is not None:
+            a = QPointF(self.drag_from[0] - origin.x(), self.drag_from[1] - origin.y())
+            if target is not None:
+                end = target
+            else:
+                cur = QCursor.pos()
+                end = (cur.x(), cur.y())
+            b = QPointF(end[0] - origin.x(), end[1] - origin.y())
+            pen = QPen(t.drag, 2.5, Qt.DashLine)
+            p.setPen(pen)
+            p.drawLine(a, b)
+            p.setBrush(t.drag)
+            p.drawEllipse(a, 5, 5)
+            p.setBrush(Qt.NoBrush)
+
         p.end()
+
+    @staticmethod
+    def _baseline(fm, rect, text):
+        return QPointF(rect.center().x() - fm.horizontalAdvance(text) / 2,
+                       rect.center().y() + (fm.ascent() - fm.descent()) / 2)
+
+    def _two_tone(self, p, font, fm, rect, a, b, ink_a, ink_b):
+        start = self._baseline(fm, rect, a + b)
+        p.setFont(font)
+        p.setPen(ink_a)
+        p.drawText(start, a)
+        p.setPen(ink_b)
+        p.drawText(QPointF(start.x() + fm.horizontalAdvance(a), start.y()), b)
+
+
+class PanelLabel(QLabel):
+    """Rich-text label on a rounded panel it paints itself (style sheet backgrounds
+    are not drawn on translucent top-level windows)."""
+
+    def __init__(self, text, fill, border, ink, radius, pad=(16, 6)):
+        super().__init__()
+        self.setWindowFlags(_OVERLAY_FLAGS)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setTextFormat(Qt.RichText)
+        self.fill, self.border, self.radius = fill, border, radius
+        self.setContentsMargins(pad[0], pad[1], pad[0], pad[1])
+        self.setStyleSheet(f"QLabel {{ color: {Theme.css(ink)}; background: transparent; }}")
+        self.setText(text)
+        self.adjustSize()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), self.radius, self.radius)
+        p.fillPath(path, self.fill)
+        p.setPen(QPen(self.border, 2))
+        p.drawPath(path)
+        p.end()
+        super().paintEvent(event)
 
 
 class Notifier:
     """Short toasts and one persistent badge, centred at the top of a screen."""
 
-    COLORS = {"info": "60, 60, 60", "grid": "255, 220, 0", "free": "0, 200, 120",
-              "drag": "255, 140, 0", "warn": "220, 60, 60"}
-
-    def __init__(self):
+    def __init__(self, theme=None):
+        self.theme = theme or Theme()
         self._toasts = []
         self._badge = None
 
     def _label(self, text, kind):
-        lab = QLabel(text)
-        lab.setWindowFlags(_OVERLAY_FLAGS)
-        lab.setAttribute(Qt.WA_ShowWithoutActivating)
-        fg = "255, 255, 255" if kind in ("info", "warn") else "0, 0, 0"
-        lab.setStyleSheet(f"""QLabel {{ color: rgb({fg}); background-color: rgba({self.COLORS[kind]}, 215);
-            border-radius: 6px; padding: 8px 14px; font: bold 16px; }}""")
-        lab.adjustSize()
-        return lab
+        t = self.theme
+        color = t.kind(kind)
+        html = (f'<span style="font-size:14px; font-weight:bold">'
+                f'<span style="color:{color.name()}">&#9679;</span>&nbsp;&nbsp;{text}</span>')
+        return PanelLabel(html, t.panel, Theme.alpha(color, 200), t.ink, 15)
 
     @staticmethod
     def _place(lab, y):
@@ -399,7 +570,7 @@ class Notifier:
 
     def toast(self, text, kind="info", ms=1500):
         lab = self._label(text, kind)
-        self._place(lab, 70 if self._badge else 20)
+        self._place(lab, 62 if self._badge else 16)
         self._toasts.append(lab)
         QTimer.singleShot(ms, lambda: self._drop(lab))
 
@@ -416,7 +587,236 @@ class Notifier:
             self._badge = None
         if text:
             self._badge = self._label(text, kind)
-            self._place(self._badge, 20)
+            self._place(self._badge, 16)
+
+
+class PointerHud(QWidget):
+    """Free mode: a ring around the pointer and a chip with mode, speed and held buttons."""
+
+    R, PAD = 15, 6          # ring radius, margin
+
+    def __init__(self, theme):
+        super().__init__(None, _OVERLAY_FLAGS)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.theme = theme
+        self.state = None
+        self.flip = (False, False)          # chip left of / above the ring, near screen edges
+        self.resize(200, 2 * (self.R + self.PAD) + 26)
+
+    def set_state(self, state):
+        """state = (label, kind, buttons) or None to hide."""
+        if state == self.state:
+            return
+        self.state = state
+        if state is None:
+            self.hide()
+            return
+        self.follow()
+        self.update()
+        self.show()
+
+    def ring_center(self):
+        off = self.R + self.PAD
+        return (self.width() - off if self.flip[0] else off,
+                self.height() - off if self.flip[1] else off)
+
+    def follow(self):
+        if self.state is None:
+            return
+        c = QCursor.pos()
+        screen = QApplication.screenAt(c) or QApplication.primaryScreen()
+        g = screen.geometry()
+        off = self.R + self.PAD
+        flip = (c.x() - off + self.width() > g.right(), c.y() - off + self.height() > g.bottom())
+        if flip != self.flip:
+            self.flip = flip
+            self.update()
+        cx, cy = self.ring_center()
+        if self.pos().x() != c.x() - cx or self.pos().y() != c.y() - cy:
+            self.move(c.x() - cx, c.y() - cy)
+
+    def paintEvent(self, _event):
+        if self.state is None:
+            return
+        label, kind, buttons = self.state
+        t = self.theme
+        color = t.kind(kind)
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        c = QPointF(*self.ring_center())
+        p.setBrush(t.alpha(color, 40))
+        p.setPen(QPen(QColor(0, 0, 0, 120), 4.5))
+        p.drawEllipse(c, self.R, self.R)
+        p.setPen(QPen(color, 2.5))
+        p.drawEllipse(c, self.R, self.R)
+
+        font = QFont()
+        font.setBold(True)
+        font.setPixelSize(12)
+        fm = QFontMetricsF(font)
+        p.setFont(font)
+        chips = [(label, color, QColor(20, 20, 20))] + [(b, t.panel, t.ink) for b in buttons]
+        total = sum(fm.horizontalAdvance(text) + 18 for text, _, _ in chips) - 4
+        x = c.x() - self.R + 2 - total if self.flip[0] else c.x() + self.R - 2
+        y = c.y() - self.R - 18 if self.flip[1] else c.y() + self.R - 2
+        for text, bg, fg in chips:
+            wdt = fm.horizontalAdvance(text) + 14
+            box = QRectF(x, y, wdt, 20)
+            path = QPainterPath()
+            path.addRoundedRect(box, 10, 10)
+            p.fillPath(path, bg)
+            if bg == t.panel:
+                p.setPen(QPen(color, 1.2))
+                p.drawPath(path)
+            p.setPen(fg)
+            p.drawText(box, Qt.AlignCenter, text)
+            x += wdt + 4
+        p.end()
+
+
+class Ripple(QWidget):
+    """A ring that grows and fades where a click landed."""
+
+    SIZE, MS = 70, 380
+
+    def __init__(self, x, y, color):
+        super().__init__(None, _OVERLAY_FLAGS)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.color, self.t = color, 0.0
+        self.setGeometry(int(x - self.SIZE / 2), int(y - self.SIZE / 2), self.SIZE, self.SIZE)
+        self.anim = QVariantAnimation(self)
+        self.anim.setStartValue(0.0)
+        self.anim.setEndValue(1.0)
+        self.anim.setDuration(self.MS)
+        self.anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.anim.valueChanged.connect(self._step)
+        self.anim.finished.connect(self.deleteLater)
+        self.show()
+        self.anim.start()
+
+    def _step(self, v):
+        self.t = v
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = 5 + (self.SIZE / 2 - 7) * self.t
+        p.setPen(QPen(Theme.alpha(self.color, 230 * (1 - self.t)), 3))
+        p.drawEllipse(QPointF(self.SIZE / 2, self.SIZE / 2), r, r)
+        p.end()
+
+
+def key_sheet_html(cfg, theme):
+    """The ? help sheet, built from the config so remapped keys show up."""
+    g, f, hk = cfg["grid"], cfg["free"], cfg["hotkeys"]
+    names = {"space": "Space", "esc": "Esc", "backspace": "Backspace", "shift": "Shift",
+             "ctrl": "Ctrl", "alt": "Alt", "enter": "Enter", "tab": "Tab"}
+    up = lambda k: names.get(str(k).lower(), str(k))
+    acc, fr = theme.accent.name(), theme.free.name()
+
+    def table(title, color, rows):
+        body = "".join(f'<tr><td style="padding:3px 14px 3px 0"><b>{k}</b></td>'
+                       f'<td style="padding:3px 0">{v}</td></tr>' for k, v in rows)
+        return (f'<p style="color:{color}; font-size:15px; margin:10px 0 4px 0"><b>{title}</b></p>'
+                f'<table cellspacing="0">{body}</table>')
+
+    grid = table("GRID  &nbsp;(tap left " + up(hk["grid"]) + ")", acc, [
+        ("two letters", "pick a cell: row, then column"),
+        (" ".join(str(k) for k in g["subgrid_keys"][:3]) + " ...", "refine inside the cell (3x3)"),
+        (up(g["click"]), "left click &nbsp;(again quickly: double / triple)"),
+        (up(g["right_click_modifier"]) + "+" + up(g["click"]), "right click"),
+        (up(g["drag_modifier"]) + "+" + up(g["click"]), "start a drag; pick the drop point; " + up(g["click"]) + " drops"),
+        ("tap " + up(hk["free"]) + " mid-drag", "carry the drag into free mode (scroll, fine-tune)"),
+        (up(g["undo"]), "undo the last key"),
+        ("tap " + up(g["move_only"]), "keep the pointer here, close"),
+        ("tap " + up(g["next_monitor"]), "next monitor"),
+        (up(g["cancel"]), "close, pointer back where it was"),
+    ])
+    free = table("FREE  &nbsp;(tap left " + up(hk["free"]) + ")", fr, [
+        (" ".join(up(f[k]) for k in ("left", "down", "up", "right")), "move (hold)"),
+        (" ".join(up(k) for k in f["boost"]) + " &nbsp;/&nbsp; " + up(f["slow"]), "faster (stack) / slower"),
+        (" / ".join(up(f[k]) for k in ("click_left", "click_right", "click_middle")), "left / right / middle button (hold to drag)"),
+        (" ".join(up(f[k]) for k in ("scroll_up", "scroll_down", "scroll_left", "scroll_right")), "scroll up, down, left, right"),
+        (up(f["exit"]) + " or tap " + up(hk["free"]), "back to normal typing"),
+    ])
+    foot = (f'<p style="margin-top:12px; color:{Theme.css(theme.ink, 150)}">'
+            f'{hk["help"]} or Esc closes this sheet</p>')
+    return f'<div style="font-size:14px">{grid}{free}{foot}</div>'
+
+
+class HelpSheet(PanelLabel):
+    def __init__(self, cfg, theme):
+        super().__init__(key_sheet_html(cfg, theme), Theme.alpha(theme.panel, 245),
+                         Theme.alpha(theme.accent, 180), theme.ink, 16, pad=(26, 16))
+
+    def show_centered(self):
+        screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+        g = screen.geometry()
+        self.move(g.x() + (g.width() - self.width()) // 2, g.y() + (g.height() - self.height()) // 2)
+        self.show()
+        self.raise_()
+
+
+class Effects:
+    """Everything drawn beside the grid: pointer HUD, click ripples, help sheet."""
+
+    def __init__(self, cfg, theme):
+        t = cfg["theme"]
+        self.cfg, self.theme = cfg, theme
+        self.hud = PointerHud(theme) if t.get("hud", True) else None
+        self.ripples = bool(t.get("ripples", True))
+        self.help = None
+        self._live = []
+
+    def hud_state(self, state):
+        if self.hud is not None:
+            self.hud.set_state(state)
+
+    def hud_follow(self):
+        if self.hud is not None:
+            self.hud.follow()
+
+    def ripple(self, x, y, kind="grid"):
+        if self.ripples:
+            r = Ripple(x, y, self.theme.kind(kind))
+            self._live = [w for w in self._live if not _deleted(w)] + [r]
+
+    def help_visible(self):
+        return self.help is not None and self.help.isVisible()
+
+    def toggle_help(self):
+        if self.help_visible():
+            self.help.hide()
+            return
+        if self.help is None:
+            self.help = HelpSheet(self.cfg, self.theme)
+        self.help.show_centered()
+
+    def hide_help(self):
+        if self.help is not None:
+            self.help.hide()
+
+
+class NullEffects:
+    """Effects that draw nothing (tests, or a headless run)."""
+
+    def hud_state(self, state): pass
+    def hud_follow(self): pass
+    def ripple(self, x, y, kind="grid"): pass
+    def help_visible(self): return False
+    def toggle_help(self): pass
+    def hide_help(self): pass
+
+
+def _deleted(widget):
+    try:
+        widget.isVisible()
+        return False
+    except RuntimeError:
+        return True
 
 
 # ----------------------------------------------------------------------------
@@ -510,10 +910,11 @@ class Controller(QObject):
 
     key_event = pyqtSignal(int, object, bool)   # generation, key, pressed
 
-    def __init__(self, cfg, overlay, notifier, mouse, grab):
+    def __init__(self, cfg, overlay, notifier, mouse, grab, fx=None):
         super().__init__()
         self.cfg, self.overlay, self.notify, self.mouse = cfg, overlay, notifier, mouse
         self.grab = grab
+        self.fx = fx or NullEffects()
         self.drain_timer = QTimer(self)
         self.drain_timer.setInterval(100)
         self.drain_timer.timeout.connect(self.grab.drain)
@@ -522,6 +923,7 @@ class Controller(QObject):
         self.tap_ms = cfg["tap_threshold_ms"]
         self.hk_grid = norm(cfg["hotkeys"]["grid"])
         self.hk_free = norm(cfg["hotkeys"]["free"])
+        self.hk_help = norm(cfg["hotkeys"].get("help", "?"))
         self.g_click, self.g_undo, self.g_cancel = norm(g["click"]), norm(g["undo"]), norm(g["cancel"])
         self.g_right_mod, self.g_drag_mod = norm(g["right_click_modifier"]), norm(g["drag_modifier"])
         self.g_move_only, self.g_next_mon = norm(g["move_only"]), norm(g["next_monitor"])
@@ -693,6 +1095,12 @@ class Controller(QObject):
     def _grid_press(self, kid, repeat):
         if repeat or self.dropping:
             return
+        if kid == self.hk_help and not self.post_click:
+            self.fx.toggle_help()
+            return
+        if kid == self.g_cancel and self.fx.help_visible():
+            self.fx.hide_help()
+            return
         if self.post_click:
             if kid == self.g_click:
                 self._grid_click()
@@ -719,12 +1127,38 @@ class Controller(QObject):
         if self.dragging:
             self._glide(*pos)
         else:
-            self.mouse.move_to(*pos)
+            self._animate_to(*pos)
+
+    def _animate_to(self, x, y):
+        """Ease the pointer to a grid target so the eye can follow it (theme.animate_ms)."""
+        try:
+            n = int(self.cfg["theme"].get("animate_ms", 0)) // self.STEP_MS
+        except (TypeError, ValueError, KeyError):
+            n = 0
+        sx, sy = self.mouse.position()
+        if n <= 1 or (sx, sy) == (x, y):
+            self.motion_timer.stop()
+            self.motion = []
+            self.mouse.move_to(x, y)
+            return
+        self.motion = [("move", round(sx + (x - sx) * e), round(sy + (y - sy) * e))
+                       for e in (1 - (1 - i / n) ** 3 for i in range(1, n + 1))]
+        if not self.motion_timer.isActive():
+            self._run_motion()
+
+    def _settle(self):
+        """Finish a running glide at once, so a click lands on the target."""
+        if self.motion:
+            target = self._motion_target()
+            self.motion_timer.stop()
+            self.motion = []
+            self.mouse.move_to(*target)
 
     def _grid_click(self):
         if self.dragging:
             self._drop()
             return
+        self._settle()
         if self._held_mod(self.g_drag_mod) and not self.post_click:
             x, y = self.mouse.position()
             self.mouse.down("left")
@@ -735,17 +1169,20 @@ class Controller(QObject):
             self.motion = [("move", x + d, y) for d in (4, 8, 12, 8, 4, 0)]
             self._run_motion()
             self.overlay.reset()
-            self.notify.toast("DRAG - pick the drop point, Space drops, Esc drops here, tap Ctrl to scroll", "drag", 2500)
+            self.overlay.drag_from = (x, y)
+            self.notify.toast("DRAG  ·  pick the drop point  ·  Space drops  ·  tap Ctrl to scroll", "drag", 2500)
             return
         if self._held_mod(self.g_right_mod):
             # close first: a context menu (GTK) grabs the keyboard as it opens and
             # closes again at once if vim_mouse still holds it
             self._end_grid(restore=False)
             self.mouse.click("right")
+            self.fx.ripple(*self.mouse.position(), "drag")
             return
         button = "left"
         self.overlay.hide()
         self.mouse.click(button)
+        self.fx.ripple(*self.mouse.position(), "grid")
         # stay in grid mode briefly so a repeated Space becomes a double / triple click
         self.post_click = True
         self.post_timer.start(self.cfg["multi_click_ms"])
@@ -801,6 +1238,7 @@ class Controller(QObject):
 
     def _finish_drop(self):
         self.mouse.up("left")
+        self.fx.ripple(*self.mouse.position(), "drag")
         self.dragging = self.dropping = False
         self._end_grid(restore=False)
 
@@ -812,14 +1250,19 @@ class Controller(QObject):
         self.enter_free()
         if self.mode == "free":
             self.buttons_down.add("left")
-            self.notify.toast("DRAG continues - hjkl move, m , . / scroll, Space or Esc drops",
+            self.notify.toast("DRAG continues  ·  hjkl move  ·  m , . / scroll  ·  Space drops",
                               "drag", 2500)
+            self._hud()
         else:
             self.mouse.up("left")
 
     def _end_grid(self, restore):
+        if not restore:
+            self._settle()                       # e.g. tap Alt mid-glide: keep the target
         self.motion_timer.stop()
         self.motion = []
+        self.overlay.drag_from = None
+        self.fx.hide_help()
         self.post_timer.stop()
         self.post_click = False
         self.overlay.hide()
@@ -838,8 +1281,9 @@ class Controller(QObject):
         self.scroll_acc = [0.0, 0.0]
         self.last_activity = self.last_tick = time.monotonic()
         self.tick.start()
-        self.notify.badge("FREE  hjkl move · s/d/f faster · a slower · "
-                          "Space/r/e click · m , . / scroll · Esc exit", "free")
+        self.notify.badge("FREE  ·  hjkl move  ·  Space click  ·  "
+                          f"{self.cfg['hotkeys'].get('help', '?')} all keys  ·  Esc exit", "free")
+        self._hud()
 
     def exit_free(self):
         self.tick.stop()
@@ -848,19 +1292,27 @@ class Controller(QObject):
         self.buttons_down.clear()
         self.notify.badge(None)
         self.mode = "idle"
+        self._hud()
+        self.fx.hide_help()
         self._suppress(False)
 
     def _free_press(self, kid, repeat):
         self.last_activity = time.monotonic()
         if repeat:
             return
-        if kid == self.f_exit:
+        if kid == self.hk_help:
+            self.fx.toggle_help()
+        elif kid == self.f_exit and self.fx.help_visible():
+            self.fx.hide_help()
+        elif kid == self.f_exit:
             self.exit_free()
         elif kid in self.f_buttons:
             btn = self.f_buttons[kid]
             if btn not in self.buttons_down:     # X11 autorepeat sends release+press pairs
                 self.mouse.down(btn)
                 self.buttons_down.add(btn)
+                self.fx.ripple(*self.mouse.position(), "free")
+                self._hud()
         elif kid in self.f_scroll:
             sx, sy = self.f_scroll[kid]          # first notch at once, then continuous
             if sy:
@@ -880,6 +1332,22 @@ class Controller(QObject):
         if self.mode == "free" and kid not in self.held and btn in self.buttons_down:
             self.mouse.up(btn)
             self.buttons_down.discard(btn)
+            self._hud()
+
+    def _hud(self):
+        """Tell the pointer HUD the current free-mode state (None outside free mode)."""
+        if self.mode != "free":
+            self.fx.hud_state(None)
+            return
+        dragging = "left" in self.buttons_down
+        label = "DRAG" if dragging else "FREE"
+        boosts = len(self.held & self.f_boost)
+        if self.f_slow in self.held:
+            label += " · slow"
+        elif boosts:
+            label += " · fast" + "+" * (boosts - 1)
+        buttons = tuple(b[0].upper() for b in ("left", "right", "middle") if b in self.buttons_down)
+        self.fx.hud_state((label, "drag" if dragging else "free", buttons))
 
     def _speed_factor(self):
         n = len(self.held & self.f_boost)
@@ -915,6 +1383,8 @@ class Controller(QObject):
             self.move_acc[0] -= ix
             self.move_acc[1] -= iy
             self.mouse.move_by(ix, iy)
+            self.fx.hud_follow()
+        self._hud()
 
         sx = sum(self.f_scroll[k][0] for k in self.held if k in self.f_scroll)
         sy = sum(self.f_scroll[k][1] for k in self.held if k in self.f_scroll)
@@ -981,7 +1451,10 @@ def make_tray(app, ctl):
     toggle.toggled.connect(ctl.set_enabled)
     quit_action = QAction("Quit", menu)
     quit_action.triggered.connect(app.quit)
+    help_action = QAction("Key help", menu)
+    help_action.triggered.connect(ctl.fx.toggle_help)
     menu.addAction(toggle)
+    menu.addAction(help_action)
     menu.addAction(quit_action)
     tray.setContextMenu(menu)
     tray.setToolTip("vim_mouse")
@@ -997,6 +1470,9 @@ def make_grab(platform=sys.platform):
 
 def main(argv=None):
     argv = sys.argv if argv is None else argv
+    if "--version" in argv:
+        print(f"vim_mouse {__version__}")
+        return 0
     if "--print-default-config" in argv:
         print(yaml.safe_dump(DEFAULT_CONFIG, sort_keys=False, allow_unicode=True), end="")
         return 0
@@ -1010,7 +1486,8 @@ def main(argv=None):
     app = QApplication(argv)
     app.setQuitOnLastWindowClosed(False)
     grab = make_grab()
-    ctl = Controller(cfg, GridOverlay(cfg), Notifier(), Mouse(), grab)
+    theme = Theme(cfg)
+    ctl = Controller(cfg, GridOverlay(cfg), Notifier(theme), Mouse(), grab, Effects(cfg, theme))
     app.aboutToQuit.connect(ctl.shutdown)
     tray = make_tray(app, ctl)  # noqa: F841 (kept alive by this frame)
 

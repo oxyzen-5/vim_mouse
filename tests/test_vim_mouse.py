@@ -16,6 +16,7 @@ sys.path.insert(1, str(HERE.parent))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["VIM_MOUSE_CONFIG"] = str(HERE / "no-such-config.yaml")
 
+from PyQt5.QtGui import QColor                      # noqa: E402
 from PyQt5.QtTest import QTest                      # noqa: E402
 from PyQt5.QtWidgets import QApplication            # noqa: E402
 from pynput import keyboard as K                    # noqa: E402  (stub)
@@ -90,13 +91,42 @@ def key(name):
     return getattr(K.Key, name) if len(name) > 1 else K.KeyCode(name)
 
 
+class FakeFx:
+    """Records what the controller asks the HUD / ripple / help layer to show."""
+
+    def __init__(self):
+        self.hud, self.ripples, self.help = None, [], False
+
+    def hud_state(self, state):
+        self.hud = state
+
+    def hud_follow(self):
+        pass
+
+    def ripple(self, x, y, kind="grid"):
+        self.ripples.append((x, y, kind))
+
+    def help_visible(self):
+        return self.help
+
+    def toggle_help(self):
+        self.help = not self.help
+
+    def hide_help(self):
+        self.help = False
+
+
 class Base(unittest.TestCase):
+    ANIMATE_MS = 0                  # instant grid jumps unless a test wants the glide
+
     def setUp(self):
         self.cfg = vm.load_config()
+        self.cfg["theme"]["animate_ms"] = self.ANIMATE_MS
         self.mouse = FakeMouse()
         self.overlay = vm.GridOverlay(self.cfg)
         self.grab = FakeGrab()
-        self.ctl = vm.Controller(self.cfg, self.overlay, FakeNotifier(), self.mouse, self.grab)
+        self.fx = FakeFx()
+        self.ctl = vm.Controller(self.cfg, self.overlay, FakeNotifier(), self.mouse, self.grab, self.fx)
 
     def tearDown(self):
         self.ctl.shutdown()
@@ -463,7 +493,199 @@ class WindowsBackendTests(unittest.TestCase):
         self.assertIn("Roaming", str(path))
 
 
+class AnimationTests(Base):
+    ANIMATE_MS = 80
+
+    def test_grid_jump_glides_with_ease_out(self):
+        self.tap("shift")
+        n0 = len(self.mouse.calls)
+        self.type("x", "y")
+        QTest.qWait(200)
+        moves = [c for c in self.mouse.calls[n0:] if c[0] == "move_to"]
+        target = self.overlay.cell_center(23, 24)
+        self.assertGreaterEqual(len(moves), 5)
+        self.assertEqual(moves[-1][1:], target)
+        first, second = moves[0][1] - 10, moves[1][1] - moves[0][1]
+        last = moves[-1][1] - moves[-2][1]
+        self.assertGreater(first, last)               # fast start, slow finish
+
+    def test_click_mid_glide_lands_on_target(self):
+        self.tap("shift")
+        self.type("x", "y", "space")                  # Space before the glide is done
+        i = self.mouse.calls.index(("click", "left"))
+        self.assertEqual(self.mouse.calls[i - 1], ("move_to", *self.overlay.cell_center(23, 24)))
+
+    def test_alt_tap_mid_glide_keeps_target(self):
+        self.tap("shift")
+        self.type("x", "y")
+        self.tap("alt")
+        QTest.qWait(150)
+        self.assertEqual(self.mouse.pos, self.overlay.cell_center(23, 24))
+        self.assertEqual(self.ctl.mode, "idle")
+
+    def test_esc_mid_glide_restores_start(self):
+        self.tap("shift")
+        self.type("x", "y", "esc")
+        QTest.qWait(150)
+        self.assertEqual(self.mouse.pos, (10, 10))
+
+
+class FeedbackTests(Base):
+    def test_hud_shows_free_mode_and_clears_on_exit(self):
+        self.tap("ctrl")
+        self.assertEqual(self.fx.hud, ("FREE", "free", ()))
+        self.tap("esc")
+        self.assertIsNone(self.fx.hud)
+
+    def test_hud_shows_speed_and_held_buttons(self):
+        self.tap("ctrl")
+        self.press("s"); self.press("d"); self.ctl.step(0.01)
+        self.assertEqual(self.fx.hud[0], "FREE · fast+")
+        self.release("s"); self.release("d"); self.press("a"); self.ctl.step(0.01)
+        self.assertEqual(self.fx.hud[0], "FREE · slow")
+        self.release("a")
+        self.press("r"); self.ctl.step(0.01)
+        self.assertEqual(self.fx.hud[2], ("R",))
+        self.press("space"); self.ctl.step(0.01)
+        self.assertEqual(self.fx.hud[:2], ("DRAG", "drag"))
+
+    def test_drag_carried_into_free_mode_shows_drag(self):
+        self.tap("shift"); self.type("b", "c")
+        self.press("alt"); self.tap("space"); self.release("alt")
+        QTest.qWait(150)
+        self.tap("ctrl")
+        self.assertEqual(self.fx.hud[0], "DRAG")
+
+    def test_clicks_ripple_where_they_land(self):
+        self.tap("shift"); self.type("b", "c", "space")
+        self.assertEqual(self.fx.ripples[-1], (*self.overlay.cell_center(1, 2), "grid"))
+        QTest.qWait(self.cfg["multi_click_ms"] + 80)
+        self.tap("shift"); self.type("d", "e")
+        self.press("shift"); self.tap("space"); self.release("shift")
+        self.assertEqual(self.fx.ripples[-1][2], "drag")      # right click has its own colour
+
+    def test_grid_drag_records_start_for_the_line(self):
+        self.tap("shift"); self.type("b", "c")
+        self.press("alt"); self.tap("space"); self.release("alt")
+        self.assertEqual(self.overlay.drag_from, self.overlay.cell_center(1, 2))
+        self.type("x", "y"); self.tap("space")
+        QTest.qWait(500)
+        self.assertIsNone(self.overlay.drag_from)
+
+    def test_help_toggles_in_grid_and_esc_closes_only_help(self):
+        self.tap("shift")
+        self.tap("?")
+        self.assertTrue(self.fx.help)
+        self.tap("esc")
+        self.assertFalse(self.fx.help)
+        self.assertEqual(self.ctl.mode, "grid")               # Esc closed the sheet, not the grid
+        self.tap("?"); self.tap("?")
+        self.assertFalse(self.fx.help)
+
+    def test_help_in_free_mode_and_hidden_on_exit(self):
+        self.tap("ctrl")
+        self.tap("?")
+        self.assertTrue(self.fx.help)
+        self.tap("ctrl")                                      # leave free mode
+        self.assertFalse(self.fx.help)
+
+
+class DrawingTests(unittest.TestCase):
+    """Render every overlay state offscreen: catches paint-time errors."""
+
+    def render(self, w):
+        w.resize(w.size() if w.width() > 50 else w.sizeHint())
+        img = w.grab()
+        self.assertFalse(img.isNull())
+        return img
+
+    def overlay(self, style="dark"):
+        cfg = vm.load_config()
+        cfg["theme"]["style"] = style
+        o = vm.GridOverlay(cfg)
+        o.setGeometry(0, 0, 1280, 720)
+        return o
+
+    def test_grid_states_render_dark_and_light(self):
+        for style in ("dark", "light"):
+            o = self.overlay(style)
+            self.render(o)                                    # all labels
+            o.type_key("b"); self.render(o)                   # row picked
+            o.type_key("c"); self.render(o)                   # cell + subgrid + crosshair
+            o.select_sub(4); self.render(o)
+            o.drag_from = (5, 5); self.render(o)              # drag line
+            o.reset(); self.render(o)                         # drag line to the pointer
+
+    def test_hud_help_ripple_and_toasts_render(self):
+        cfg = vm.load_config()
+        theme = vm.Theme(cfg)
+        hud = vm.PointerHud(theme)
+        hud.state = ("DRAG · fast", "drag", ("L", "R"))
+        self.render(hud)
+        self.render(vm.HelpSheet(cfg, theme))
+        r = vm.Ripple(100, 100, theme.accent)
+        r._step(0.5)
+        self.render(r)
+        n = vm.Notifier(theme)
+        n.toast("hello", "warn", 10)
+        n.badge("FREE", "free")
+        n.badge(None)
+
+    def test_toast_and_help_paint_their_panel(self):
+        # the panel colour must reach the pixels, not just sit in a style sheet
+        theme = vm.Theme()
+        for w in (vm.Notifier(theme)._label("x", "free"), vm.HelpSheet(vm.load_config(), theme)):
+            img = w.grab().toImage()
+            c = QColor(img.pixel(w.width() // 2, 4))      # inside the panel, above the text
+            self.assertLess(abs(c.red() - theme.panel.red()) + abs(c.blue() - theme.panel.blue()), 40, w)
+
+    def test_hud_flips_near_screen_edges(self):
+        hud = vm.PointerHud(vm.Theme())
+        hud.state = ("FREE", "free", ())
+        g = APP.primaryScreen().geometry()
+        from PyQt5.QtGui import QCursor
+        QCursor.setPos(g.right() - 5, g.bottom() - 5)
+        hud.follow()
+        if QCursor.pos().x() > g.right() - 50:          # offscreen platforms may ignore setPos
+            self.assertEqual(hud.flip, (True, True))
+            self.assertLessEqual(hud.geometry().right(), g.right() + hud.R + hud.PAD)
+        QCursor.setPos(g.center())
+        hud.follow()
+        if abs(QCursor.pos().x() - g.center().x()) < 5:
+            self.assertEqual(hud.flip, (False, False))
+
+    def test_help_sheet_lists_remapped_keys(self):
+        cfg = vm.load_config()
+        cfg["free"]["left"] = "y"
+        html = vm.key_sheet_html(cfg, vm.Theme(cfg))
+        self.assertIn("y j k l", html)
+        self.assertIn("Backspace", html)
+        self.assertNotIn("backSpace", html)
+
+
 class ConfigTests(unittest.TestCase):
+    def test_version_flag(self):
+        import io, contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(vm.main(["vim_mouse", "--version"]), 0)
+        self.assertEqual(out.getvalue().strip(), f"vim_mouse {vm.__version__}")
+
+    def test_load_config_returns_a_copy(self):
+        cfg = vm.load_config()
+        cfg["theme"]["dim"] = 0.9
+        cfg["grid"]["rows"] = 3
+        self.assertEqual(vm.load_config()["theme"]["dim"], vm.DEFAULT_CONFIG["theme"]["dim"])
+        self.assertEqual(vm.DEFAULT_CONFIG["grid"]["rows"], 26)
+
+    def test_theme_falls_back_on_bad_values(self):
+        cfg = vm.load_config()
+        cfg["theme"].update(accent="not-a-colour", dim="lots", style="light")
+        t = vm.Theme(cfg)
+        self.assertEqual(t.accent.name(), vm.DEFAULT_CONFIG["theme"]["accent"])
+        self.assertFalse(t.dark)
+        self.assertEqual(t.tint.alpha(), int(255 * vm.DEFAULT_CONFIG["theme"]["dim"]))
+
     def test_key_names_normalise(self):
         self.assertEqual(vm.norm("shift_l"), "shift")
         self.assertEqual(vm.norm("Shift"), "shift")
