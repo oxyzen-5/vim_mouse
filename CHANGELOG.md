@@ -6,6 +6,9 @@
   between two digits can be reached without leaving the grid (e.g. `5` then `6`). Levels go
   on until the boxes would be under 3 px apart (three levels with the default 96 px panel);
   Backspace steps back one level.
+- The 3x3 panel no longer draws yellow borders: its outline, lines and the cell outline
+  are faint hairlines so the page under them stays visible. No ring is drawn on the pick:
+  the pointer itself shows where it landed.
 
 ## v1.1.0 - 2026-12-18
 

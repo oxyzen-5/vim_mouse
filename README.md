@@ -55,7 +55,7 @@ All keys pass through to your apps until you tap a hotkey on its own
 
 - **Grid**: each cell shows its two keys in bright letters (row, then column).
   After the first key only that row stays lit, with its second letters enlarged. Picking a
-  cell opens a rounded 3x3 panel; a ring marks where the pointer will land. After a digit
+  cell opens a rounded 3x3 panel and the pointer moves to each pick. After a digit
   the picked box splits into a finer 3x3 (same 1-9 layout, dots only), so a point between
   two digits is a digit or two away. With the default 96 px panel the steps are 32, 11
   and 4 px; at the deepest level a digit replaces the last pick.

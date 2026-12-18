@@ -476,7 +476,7 @@ class GridOverlay(QWidget):
             r, c = self.cell
             cell = QPainterPath()                        # outline only: no tint over the target
             cell.addRoundedRect(QRectF(c * cw + 1, r * ch + 1, cw - 2, ch - 2), 5, 5)
-            p.setPen(QPen(t.alpha(t.accent, 170), 1.5, Qt.DashLine))
+            p.setPen(QPen(QColor(255, 255, 255, 70), 1, Qt.DashLine))   # faint: it sits under the 3x3
             p.drawPath(cell)
 
             # see-through 3x3 panel: you must see what you are aiming at
@@ -486,12 +486,13 @@ class GridOverlay(QWidget):
             panel.addRoundedRect(sr, 8, 8)
             p.fillPath(panel, t.alpha(t.tint, 40))
             step = sr.width() / 3
-            p.setPen(QPen(QColor(0, 0, 0, 110), 3))       # dark under-stroke: lines show on any page
+            # hairlines only (dark + light, both faint): visible on any page, nothing hidden
+            p.setPen(QPen(QColor(0, 0, 0, 70), 2))
             p.drawPath(panel)
-            p.setPen(QPen(t.alpha(mark, 230), 1.5))
+            p.setPen(QPen(QColor(255, 255, 255, 120), 1))
             p.drawPath(panel)
             for k in (1, 2):
-                for pen in (QPen(QColor(0, 0, 0, 90), 2.5), QPen(t.alpha(mark, 150), 1)):
+                for pen in (QPen(QColor(0, 0, 0, 50), 2), QPen(QColor(255, 255, 255, 80), 1)):
                     p.setPen(pen)
                     p.drawLine(QPointF(sr.x() + k * step, sr.y() + 3), QPointF(sr.x() + k * step, sr.bottom() - 3))
                     p.drawLine(QPointF(sr.x() + 3, sr.y() + k * step), QPointF(sr.right() - 3, sr.y() + k * step))
@@ -503,13 +504,6 @@ class GridOverlay(QWidget):
             for i in range(9):
                 box = QRectF(sr.x() + (i % 3) * step, sr.y() + (i // 3) * step, step, step)
                 centre = box.center()
-                if first == i:                            # chosen box: outline (+ ring if final)
-                    hl = QPainterPath()
-                    hl.addRoundedRect(box.adjusted(2, 2, -2, -2), 5, 5)
-                    p.setPen(QPen(mark, 2.5))
-                    p.drawPath(hl)
-                    if len(self.subs) == 1:
-                        self._ring(p, centre, 7, mark)
                 if first == i and self.max_sub_depth() > 1:
                     continue                              # the finer 3x3 is drawn in this box
                 # landing dot: exactly where this digit puts the pointer
@@ -530,8 +524,7 @@ class GridOverlay(QWidget):
                 if depth == len(self.subs) == self.max_sub_depth():
                     break                                 # deepest pick: nothing finer to show
                 self._draw_zoom(p, self.sub_region(depth).translated(-origin.x(), -origin.y()),
-                                self.subs[depth] if depth < len(self.subs) else None,
-                                depth == len(self.subs) - 1, mark)
+                                self.subs[depth] if depth < len(self.subs) else None, mark)
 
         if self.drag_from is not None:
             a = QPointF(self.drag_from[0] - origin.x(), self.drag_from[1] - origin.y())
@@ -550,32 +543,18 @@ class GridOverlay(QWidget):
 
         p.end()
 
-    @staticmethod
-    def _ring(p, centre, radius, mark):
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(0, 0, 0, 150), 4))
-        p.drawEllipse(centre, radius, radius)
-        p.setPen(QPen(mark, 2))
-        p.drawEllipse(centre, radius, radius)
-
-    def _draw_zoom(self, p, r, chosen, final, mark):
-        """A finer 3x3 inside the picked box r: thin lines, a dot per landing point,
-        and the chosen box outlined. Too small for digits; they keep the panel's layout."""
+    def _draw_zoom(self, p, r, chosen, mark):
+        """A finer 3x3 inside the picked box r: thin lines and a dot per landing point.
+        Too small for digits; they keep the panel's layout. The pointer marks the pick."""
         step = r.width() / 3
         for k in (1, 2):
-            for pen in (QPen(QColor(0, 0, 0, 90), 2), QPen(self.theme.alpha(mark, 170), 1)):
+            for pen in (QPen(QColor(0, 0, 0, 50), 2), QPen(QColor(255, 255, 255, 90), 1)):
                 p.setPen(pen)
                 p.drawLine(QPointF(r.x() + k * step, r.y()), QPointF(r.x() + k * step, r.bottom()))
                 p.drawLine(QPointF(r.x(), r.y() + k * step), QPointF(r.right(), r.y() + k * step))
         dot = max(1.2, min(2.5, step / 6))
         for i in range(9):
             box = self._box(r, i)
-            if chosen == i:
-                p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(mark, 1.5))
-                p.drawRect(box)
-                if final:                                  # around the box: its finer grid stays visible
-                    self._ring(p, box.center(), max(5.0, step * 0.75 + 2), mark)
             if step < 6:
                 continue                                   # too tight for dots; the lines show it
             p.setPen(QPen(QColor(0, 0, 0, 170), 1))
