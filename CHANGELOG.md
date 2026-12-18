@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Nested grid refinement: after a digit, the picked box splits into a finer 3x3, so points
+  between two digits can be reached without leaving the grid (e.g. `5` then `6`). Levels go
+  on until the boxes would be under 3 px apart (three levels with the default 96 px panel);
+  Backspace steps back one level.
+
 ## v1.1.0 - 2026-12-18
 
 ### New look and feedback

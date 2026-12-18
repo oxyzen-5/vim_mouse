@@ -243,6 +243,30 @@ class GridTests(Base):
         self.type("b", "c", "5")
         self.assertEqual(self.mouse.calls[-1], ("move_to", *self.overlay.sub_center(4)))
 
+    def test_more_digits_zoom_into_the_picked_box(self):
+        o = self.overlay
+        self.type("b", "c", "5", "6")                      # centre box, then its right box
+        cx, cy = o.sub_center(4)
+        step = o.sub_size / 3
+        name, x, y = self.mouse.calls[-1]
+        self.assertEqual(name, "move_to")
+        self.assertAlmostEqual(x, cx + step / 3, delta=1)  # one finer box to the right
+        self.assertAlmostEqual(y, cy, delta=1)
+        self.assertEqual(o.subs, [4, 5])
+
+    def test_zoom_stops_at_the_deepest_level(self):
+        o = self.overlay
+        depth = o.max_sub_depth()
+        self.assertEqual(depth, 3)                         # 96 px: steps of 32, 10.7, 3.6
+        self.type("b", "c", *["5"] * depth, "1")
+        self.assertEqual(len(o.subs), depth)
+        self.assertEqual(o.subs[-1], 0)                    # last digit replaced, no deeper
+
+    def test_backspace_steps_back_one_zoom_level(self):
+        self.type("b", "c", "5", "6", "backspace")
+        self.assertEqual(self.overlay.subs, [4])
+        self.assertEqual(self.mouse.calls[-1], ("move_to", *self.overlay.sub_center(4)))
+
     def test_backspace_undoes_one_key(self):
         self.type("b", "c", "5", "backspace")
         self.assertEqual(self.mouse.calls[-1], ("move_to", *self.overlay.cell_center(1, 2)))
@@ -628,6 +652,8 @@ class DrawingTests(unittest.TestCase):
             o.type_key("b"); self.render(o)                   # row picked
             o.type_key("c"); self.render(o)                   # cell + subgrid + crosshair
             o.select_sub(4); self.render(o)
+            o.select_sub(5); self.render(o)                   # zoomed 3x3
+            o.select_sub(0); o.select_sub(8); self.render(o)  # deepest level, last pick replaced
             o.drag_from = (5, 5); self.render(o)              # drag line
             o.reset(); self.render(o)                         # drag line to the pointer
 

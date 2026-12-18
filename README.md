@@ -35,12 +35,12 @@ All keys pass through to your apps until you tap a hotkey on its own
 | Anywhere | tap Right Shift | Grid on / off (closing keeps the pointer where it is) |
 | Anywhere | tap Left Ctrl | Free mode on / off |
 | Grid | two letters (row, column) | Jump to that cell |
-| Grid | 1-9 | Refine inside the cell (3x3) |
+| Grid | 1-9 | Refine inside the cell (3x3); each further digit zooms into the picked box with a finer 3x3 |
 | Grid | Space | Left click; press again quickly for double / triple |
 | Grid | Shift + Space | Right click |
 | Grid | Alt + Space | Start a drag; pick the drop cell, Space drops |
 | Grid, mid-drag | tap Ctrl | Carry the drag into free mode (button stays down) to scroll or fine-tune; Space or Esc drops |
-| Grid | Backspace | Undo the last key |
+| Grid | Backspace | Undo the last key (steps back one zoom level) |
 | Grid | tap Alt | Keep the pointer here and close |
 | Grid | tap Shift | Next monitor |
 | Grid | Esc | Close and put the pointer back |
@@ -55,7 +55,10 @@ All keys pass through to your apps until you tap a hotkey on its own
 
 - **Grid**: each cell shows its two keys in bright letters (row, then column).
   After the first key only that row stays lit, with its second letters enlarged. Picking a
-  cell opens a rounded 3x3 panel; a ring marks where the pointer will land.
+  cell opens a rounded 3x3 panel; a ring marks where the pointer will land. After a digit
+  the picked box splits into a finer 3x3 (same 1-9 layout, dots only), so a point between
+  two digits is a digit or two away. With the default 96 px panel the steps are 32, 11
+  and 4 px; at the deepest level a digit replaces the last pick.
 - **Pointer glide**: grid jumps ease to the target in about 80 ms so the eye can follow
   (`theme.animate_ms`, 0 = jump). A click always waits for the pointer to arrive.
 - **Drags**: a dashed line runs from where the drag started to the drop point.

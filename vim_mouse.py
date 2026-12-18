@@ -8,12 +8,13 @@ Idle      every key reaches your apps as usual.
           tap Right Shift -> grid on / off (from any mode)
 
 Grid      two letters pick a cell (row, column); the pointer jumps there.
-          1-9 refine inside the cell (3x3 subgrid).
+          1-9 refine inside the cell (3x3 subgrid); more digits zoom into
+          the picked box with a finer 3x3, down to a few pixels.
           Space click (press again quickly for double / triple click)
           Shift+Space right click
           Alt+Space start a drag: pick the drop point, Space drops it
           (tap Ctrl mid-drag to carry it into free mode and scroll)
-          Backspace undo last key, tap Alt keep pointer here and close,
+          Backspace undo last key (one zoom level), tap Alt keep pointer here and close,
           tap Shift next monitor, tap Ctrl switch to free mode,
           Esc close and put the pointer back.
 
@@ -308,7 +309,7 @@ class GridOverlay(QWidget):
     def reset(self):
         self.prefix = ""     # first key typed
         self.cell = None     # (row, col)
-        self.sub = None      # 0..8
+        self.subs = []       # digits picked so far, 0..8 each; each one zooms into its box
         self.update()
 
     def show_on(self, screen):
@@ -323,7 +324,7 @@ class GridOverlay(QWidget):
         if idx < 0:
             return None
         if self.cell is not None:          # start a new selection
-            self.cell, self.sub, self.prefix = None, None, ""
+            self.cell, self.subs, self.prefix = None, [], ""
         if not self.prefix:
             if idx < self.rows:
                 self.prefix = k
@@ -336,19 +337,38 @@ class GridOverlay(QWidget):
         self.update()
         return self.cell_center(*self.cell)
 
+    @property
+    def sub(self):
+        """The last digit picked (0..8), or None."""
+        return self.subs[-1] if self.subs else None
+
+    # stop zooming once the next level's boxes would be closer than this
+    MIN_SUB_STEP = 3
+
+    def max_sub_depth(self):
+        depth, size = 1, self.sub_size / 3
+        while size / 3 >= self.MIN_SUB_STEP:
+            depth, size = depth + 1, size / 3
+        return depth
+
     def select_sub(self, i):
+        """Pick box i of the current 3x3; the next digit refines inside that box.
+        At the deepest level a digit replaces the last pick instead."""
         if self.cell is None:
             return None
-        self.sub = i
+        if len(self.subs) < self.max_sub_depth():
+            self.subs.append(i)
+        else:
+            self.subs[-1] = i
         self.update()
-        return self.sub_center(i)
+        return self.target()
 
     def undo(self):
         """Step back one key. Returns where the pointer should go, or None."""
         pos = None
-        if self.sub is not None:
-            self.sub = None
-            pos = self.cell_center(*self.cell)
+        if self.subs:
+            self.subs.pop()
+            pos = self.target()
         elif self.cell is not None:
             self.prefix = self.keys[self.cell[0]]
             self.cell = None
@@ -375,17 +395,32 @@ class GridOverlay(QWidget):
         y = min(max(cy - s // 2, g.top()), g.top() + g.height() - s)
         return QRect(x, y, s, s)
 
+    @staticmethod
+    def _box(rect, i):
+        step = rect.width() / 3
+        return QRectF(rect.x() + (i % 3) * step, rect.y() + (i // 3) * step, step, step)
+
+    def sub_region(self, depth):
+        """The square split by the depth-th 3x3 (0 = the panel), global coordinates."""
+        r = QRectF(self.sub_rect())
+        for i in self.subs[:depth]:
+            r = self._box(r, i)
+        return r
+
     def sub_center(self, i):
-        r = self.sub_rect()
-        step = r.width() / 3
-        return int(r.x() + (i % 3 + 0.5) * step), int(r.y() + (i // 3 + 0.5) * step)
+        """Landing point of digit i on the first-level panel."""
+        c = self._box(QRectF(self.sub_rect()), i).center()
+        return int(c.x()), int(c.y())
 
     # -- drawing ------------------------------------------------------------
     def target(self):
         """Where the pointer goes for the current selection (global), or None."""
         if self.cell is None:
             return None
-        return self.sub_center(self.sub) if self.sub is not None else self.cell_center(*self.cell)
+        if not self.subs:
+            return self.cell_center(*self.cell)
+        c = self.sub_region(len(self.subs)).center()
+        return int(c.x()), int(c.y())
 
     def paintEvent(self, _event):
         t = self.theme
@@ -464,21 +499,22 @@ class GridOverlay(QWidget):
             sub_font = QFont(font)
             sub_font.setPixelSize(max(9, int(step * 0.3)))
             sfm = QFontMetricsF(sub_font)
+            first = self.subs[0] if self.subs else None
             for i in range(9):
                 box = QRectF(sr.x() + (i % 3) * step, sr.y() + (i // 3) * step, step, step)
                 centre = box.center()
-                if self.sub == i:                         # chosen box: outline + ring, no fill
+                if first == i:                            # chosen box: outline (+ ring if final)
                     hl = QPainterPath()
                     hl.addRoundedRect(box.adjusted(2, 2, -2, -2), 5, 5)
                     p.setPen(QPen(mark, 2.5))
                     p.drawPath(hl)
-                    p.setPen(QPen(QColor(0, 0, 0, 150), 4))
-                    p.drawEllipse(centre, 7, 7)
-                    p.setPen(QPen(mark, 2))
-                    p.drawEllipse(centre, 7, 7)
+                    if len(self.subs) == 1:
+                        self._ring(p, centre, 7, mark)
+                if first == i and self.max_sub_depth() > 1:
+                    continue                              # the finer 3x3 is drawn in this box
                 # landing dot: exactly where this digit puts the pointer
                 p.setPen(QPen(QColor(0, 0, 0, 170), 1.5))
-                p.setBrush(mark if self.sub == i else t.alpha(t.ink, 230))
+                p.setBrush(mark if first == i else t.alpha(t.ink, 230))
                 p.drawEllipse(centre, 2.5, 2.5)
                 p.setBrush(Qt.NoBrush)
                 # small outlined digit in the top-left corner, clear of the dot
@@ -487,7 +523,15 @@ class GridOverlay(QWidget):
                 path.addText(QPointF(box.x() + 4, box.y() + 4 + sfm.ascent()), sub_font, label)
                 p.setPen(QPen(QColor(0, 0, 0, 200), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
                 p.drawPath(path)
-                p.fillPath(path, mark if self.sub == i else QColor(255, 255, 255))
+                p.fillPath(path, mark if first == i else QColor(255, 255, 255))
+
+            # deeper levels: each picked box is split again into a finer 3x3 (same digit layout)
+            for depth in range(1, len(self.subs) + 1):
+                if depth == len(self.subs) == self.max_sub_depth():
+                    break                                 # deepest pick: nothing finer to show
+                self._draw_zoom(p, self.sub_region(depth).translated(-origin.x(), -origin.y()),
+                                self.subs[depth] if depth < len(self.subs) else None,
+                                depth == len(self.subs) - 1, mark)
 
         if self.drag_from is not None:
             a = QPointF(self.drag_from[0] - origin.x(), self.drag_from[1] - origin.y())
@@ -505,6 +549,39 @@ class GridOverlay(QWidget):
             p.setBrush(Qt.NoBrush)
 
         p.end()
+
+    @staticmethod
+    def _ring(p, centre, radius, mark):
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(0, 0, 0, 150), 4))
+        p.drawEllipse(centre, radius, radius)
+        p.setPen(QPen(mark, 2))
+        p.drawEllipse(centre, radius, radius)
+
+    def _draw_zoom(self, p, r, chosen, final, mark):
+        """A finer 3x3 inside the picked box r: thin lines, a dot per landing point,
+        and the chosen box outlined. Too small for digits; they keep the panel's layout."""
+        step = r.width() / 3
+        for k in (1, 2):
+            for pen in (QPen(QColor(0, 0, 0, 90), 2), QPen(self.theme.alpha(mark, 170), 1)):
+                p.setPen(pen)
+                p.drawLine(QPointF(r.x() + k * step, r.y()), QPointF(r.x() + k * step, r.bottom()))
+                p.drawLine(QPointF(r.x(), r.y() + k * step), QPointF(r.right(), r.y() + k * step))
+        dot = max(1.2, min(2.5, step / 6))
+        for i in range(9):
+            box = self._box(r, i)
+            if chosen == i:
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(mark, 1.5))
+                p.drawRect(box)
+                if final:                                  # around the box: its finer grid stays visible
+                    self._ring(p, box.center(), max(5.0, step * 0.75 + 2), mark)
+            if step < 6:
+                continue                                   # too tight for dots; the lines show it
+            p.setPen(QPen(QColor(0, 0, 0, 170), 1))
+            p.setBrush(mark if chosen == i else self.theme.alpha(self.theme.ink, 230))
+            p.drawEllipse(box.center(), dot, dot)
+        p.setBrush(Qt.NoBrush)
 
     @staticmethod
     def _baseline(fm, rect, text):
@@ -728,7 +805,7 @@ def key_sheet_html(cfg, theme):
 
     grid = table("GRID  &nbsp;(tap left " + up(hk["grid"]) + ")", acc, [
         ("two letters", "pick a cell: row, then column"),
-        (" ".join(str(k) for k in g["subgrid_keys"][:3]) + " ...", "refine inside the cell (3x3)"),
+        (" ".join(str(k) for k in g["subgrid_keys"][:3]) + " ...", "refine inside the cell (3x3); more digits zoom in"),
         (up(g["click"]), "left click &nbsp;(again quickly: double / triple)"),
         (up(g["right_click_modifier"]) + "+" + up(g["click"]), "right click"),
         (up(g["drag_modifier"]) + "+" + up(g["click"]), "start a drag; pick the drop point; " + up(g["click"]) + " drops"),
