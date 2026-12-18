@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Rust version in `rust/`: same keys, grid (with nested zoom), free mode, HUD, ripples,
+  help sheet, tray menu and config file, as one binary with no Python or Qt. Linux (X11)
+  tested in a nested X server; Windows and macOS backends written and type-checked but not
+  yet run on those systems.
+- `config.example.yaml` listed `grid_toggle` twice; strict YAML parsers reject that.
 - Nested grid refinement: after a digit, the picked box splits into a finer 3x3, so points
   between two digits can be reached without leaving the grid (e.g. `5` then `6`). Levels go
   on until the boxes would be under 3 px apart (three levels with the default 96 px panel);

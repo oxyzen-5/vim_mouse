@@ -14,6 +14,9 @@ python3 vim_mouse.py
 Quit from the tray icon, or with Ctrl+C in the terminal. The tray menu also
 turns the hotkeys off and on.
 
+A Rust version with the same keys and config file lives in [`rust/`](rust/README.md):
+one binary, no Python or Qt, and code for Linux (X11), Windows and macOS.
+
 | Platform | Status |
 | --- | --- |
 | Linux, X11 session | Supported; tested live |
@@ -114,6 +117,7 @@ offscreen Qt, so they need only PyQt5 and PyYAML.
 | Path | What |
 | --- | --- |
 | `vim_mouse.py` | The app |
+| `rust/` | The Rust version ([its README](rust/README.md)) |
 | `config.example.yaml` | Default settings |
 | `CHANGELOG.md` | What changed in each version |
 | `tests/` | Behaviour tests and library stand-ins |

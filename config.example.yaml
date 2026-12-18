@@ -3,7 +3,6 @@ multi_click_ms: 350
 hotkeys:
   grid: shift
   grid_toggle: shift_r
-  grid_toggle: shift_r
   free: ctrl
   help: '?'
 grid:
