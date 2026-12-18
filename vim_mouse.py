@@ -497,27 +497,15 @@ class GridOverlay(QWidget):
                     p.drawLine(QPointF(sr.x() + k * step, sr.y() + 3), QPointF(sr.x() + k * step, sr.bottom() - 3))
                     p.drawLine(QPointF(sr.x() + 3, sr.y() + k * step), QPointF(sr.right() - 3, sr.y() + k * step))
 
-            sub_font = QFont(font)
-            sub_font.setPixelSize(max(9, int(step * 0.3)))
-            sfm = QFontMetricsF(sub_font)
             first = self.subs[0] if self.subs else None
             for i in range(9):
                 box = QRectF(sr.x() + (i % 3) * step, sr.y() + (i // 3) * step, step, step)
                 centre = box.center()
                 if first == i and self.max_sub_depth() > 1:
                     continue                              # the finer 3x3 is drawn in this box
-                # landing dot: exactly where this digit puts the pointer
-                p.setPen(QPen(QColor(0, 0, 0, 170), 1.5))
-                p.setBrush(mark if first == i else t.alpha(t.ink, 230))
-                p.drawEllipse(centre, 2.5, 2.5)
-                p.setBrush(Qt.NoBrush)
-                # small outlined digit in the top-left corner, clear of the dot
-                label = self.sub_keys[i] if i < len(self.sub_keys) else str(i + 1)
-                path = QPainterPath()
-                path.addText(QPointF(box.x() + 4, box.y() + 4 + sfm.ascent()), sub_font, label)
-                p.setPen(QPen(QColor(0, 0, 0, 200), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                p.drawPath(path)
-                p.fillPath(path, mark if first == i else QColor(255, 255, 255))
+                # the digit sits on its landing point: the pointer goes to its centre
+                self._digit(p, font, centre, i, max(9, step * 0.42), 3,
+                            mark if first == i else QColor(255, 255, 255))
 
             # deeper levels: each picked box is split again into a finer 3x3 (same digit layout)
             for depth in range(1, len(self.subs) + 1):
@@ -544,23 +532,35 @@ class GridOverlay(QWidget):
         p.end()
 
     def _draw_zoom(self, p, r, chosen, mark):
-        """A finer 3x3 inside the picked box r: thin lines and a dot per landing point.
-        Too small for digits; they keep the panel's layout. The pointer marks the pick."""
+        """A finer 3x3 inside the picked box r: thin lines and a small digit on each
+        landing point (lines only once the boxes are too small for digits)."""
         step = r.width() / 3
         for k in (1, 2):
             for pen in (QPen(QColor(0, 0, 0, 50), 2), QPen(QColor(255, 255, 255, 90), 1)):
                 p.setPen(pen)
                 p.drawLine(QPointF(r.x() + k * step, r.y()), QPointF(r.x() + k * step, r.bottom()))
                 p.drawLine(QPointF(r.x(), r.y() + k * step), QPointF(r.right(), r.y() + k * step))
-        dot = max(1.2, min(2.5, step / 6))
+        if step < 8:
+            return                                         # too tight for digits; the lines show it
+        font = QFont()
+        font.setBold(True)
         for i in range(9):
-            box = self._box(r, i)
-            if step < 6:
-                continue                                   # too tight for dots; the lines show it
-            p.setPen(QPen(QColor(0, 0, 0, 170), 1))
-            p.setBrush(mark if chosen == i else self.theme.alpha(self.theme.ink, 230))
-            p.drawEllipse(box.center(), dot, dot)
+            self._digit(p, font, self._box(r, i).center(), i, step * 0.85, 1.6,
+                        mark if chosen == i else QColor(255, 255, 255))
+
+    def _digit(self, p, font, centre, i, px, outline, fill):
+        """Outlined digit for 3x3 box i, centred on its landing point."""
+        f = QFont(font)
+        f.setPixelSize(max(6, int(px)))
+        fm = QFontMetricsF(f)
+        label = self.sub_keys[i] if i < len(self.sub_keys) else str(i + 1)
+        path = QPainterPath()
+        path.addText(QPointF(centre.x() - fm.horizontalAdvance(label) / 2,
+                             centre.y() + (fm.ascent() - fm.descent()) / 2), f, label)
         p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(0, 0, 0, 200), outline, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPath(path)
+        p.fillPath(path, fill)
 
     @staticmethod
     def _baseline(fm, rect, text):

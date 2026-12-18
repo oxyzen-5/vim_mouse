@@ -9,6 +9,8 @@
 - The 3x3 panel no longer draws yellow borders: its outline, lines and the cell outline
   are faint hairlines so the page under them stays visible. No ring is drawn on the pick:
   the pointer itself shows where it landed.
+- Each 3x3 digit now sits centred on its landing point, replacing the dot (the finer
+  zoom level shows small digits too).
 
 ## v1.1.0 - 2026-12-18
 
