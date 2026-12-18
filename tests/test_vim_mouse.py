@@ -173,6 +173,21 @@ class IdleTests(Base):
         self.assertTrue(self.suppressing)
         self.assertTrue(self.overlay.isVisible())
 
+    def test_right_shift_toggles_grid(self):
+        self.tap("shift_r")
+        self.assertEqual(self.ctl.mode, "grid")
+        self.type("a", "m")
+        pos = self.mouse.position()
+        self.tap("shift_r")
+        self.assertEqual(self.ctl.mode, "idle")
+        self.assertFalse(self.suppressing)
+        self.assertEqual(self.mouse.position(), pos)      # pointer stays put
+
+    def test_right_shift_from_free_opens_grid(self):
+        self.tap("ctrl")
+        self.tap("shift_r")
+        self.assertEqual(self.ctl.mode, "grid")
+
     def test_shift_used_for_typing_is_not_a_tap(self):
         self.press("shift"); self.tap("a"); self.release("shift")
         self.assertEqual(self.ctl.mode, "idle")

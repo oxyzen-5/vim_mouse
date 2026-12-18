@@ -5,6 +5,7 @@ vim_mouse - control the mouse from the keyboard (Linux X11 and Windows).
 Idle      every key reaches your apps as usual.
           tap Left Shift  -> grid mode
           tap Left Ctrl   -> free mode
+          tap Right Shift -> grid on / off (from any mode)
 
 Grid      two letters pick a cell (row, column); the pointer jumps there.
           1-9 refine inside the cell (3x3 subgrid).
@@ -60,6 +61,7 @@ DEFAULT_CONFIG = {
     "multi_click_ms": 350,        # grid: time to press Space again for double / triple click
     "hotkeys": {
         "grid": "shift",          # tapped alone (left Shift)
+        "grid_toggle": "shift_r", # tapped alone (right Shift): grid on / off from any mode
         "free": "ctrl",           # tapped alone (left Ctrl)
         "help": "?",              # in grid or free mode: show / hide the key sheet
     },
@@ -713,6 +715,7 @@ def key_sheet_html(cfg, theme):
     """The ? help sheet, built from the config so remapped keys show up."""
     g, f, hk = cfg["grid"], cfg["free"], cfg["hotkeys"]
     names = {"space": "Space", "esc": "Esc", "backspace": "Backspace", "shift": "Shift",
+             "shift_r": "Right Shift", "ctrl_r": "Right Ctrl", "alt_r": "Right Alt",
              "ctrl": "Ctrl", "alt": "Alt", "enter": "Enter", "tab": "Tab"}
     up = lambda k: names.get(str(k).lower(), str(k))
     acc, fr = theme.accent.name(), theme.free.name()
@@ -733,6 +736,8 @@ def key_sheet_html(cfg, theme):
         (up(g["undo"]), "undo the last key"),
         ("tap " + up(g["move_only"]), "keep the pointer here, close"),
         ("tap " + up(g["next_monitor"]), "next monitor"),
+        *([("tap " + up(hk["grid_toggle"]), "close the grid, keep the pointer here")]
+          if hk.get("grid_toggle") else []),
         (up(g["cancel"]), "close, pointer back where it was"),
     ])
     free = table("FREE  &nbsp;(tap left " + up(hk["free"]) + ")", fr, [
@@ -923,6 +928,7 @@ class Controller(QObject):
         self.tap_ms = cfg["tap_threshold_ms"]
         self.hk_grid = norm(cfg["hotkeys"]["grid"])
         self.hk_free = norm(cfg["hotkeys"]["free"])
+        self.hk_toggle = norm(cfg["hotkeys"].get("grid_toggle") or "") or None
         self.hk_help = norm(cfg["hotkeys"].get("help", "?"))
         self.g_click, self.g_undo, self.g_cancel = norm(g["click"]), norm(g["undo"]), norm(g["cancel"])
         self.g_right_mod, self.g_drag_mod = norm(g["right_click_modifier"]), norm(g["drag_modifier"])
@@ -930,6 +936,8 @@ class Controller(QObject):
         self.g_keys = set(g["keys"].lower())
         self.g_sub_keys = [norm(k) for k in g["subgrid_keys"]]
         self.tap_keys = {self.hk_grid, self.hk_free, self.g_move_only, self.g_next_mon}
+        if self.hk_toggle:
+            self.tap_keys.add(self.hk_toggle)
 
         self.f = f
         self.f_dir = {norm(f["left"]): (-1, 0), norm(f["right"]): (1, 0),
@@ -1050,6 +1058,15 @@ class Controller(QObject):
             self._free_release(kid)
 
     def _on_tap(self, kid):
+        if self.hk_toggle and kid == self.hk_toggle:
+            if self.mode == "idle":
+                self.enter_grid()
+            elif self.mode == "free":
+                self.exit_free()
+                self.enter_grid()
+            elif self.mode == "grid" and not (self.dragging or self.dropping):
+                self._end_grid(restore=False)
+            return
         if self.mode == "idle":
             if kid == self.hk_grid:
                 self.enter_grid()

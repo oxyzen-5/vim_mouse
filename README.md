@@ -32,6 +32,7 @@ All keys pass through to your apps until you tap a hotkey on its own
 | Where | Key | Does |
 | --- | --- | --- |
 | Anywhere | tap Left Shift | Grid mode |
+| Anywhere | tap Right Shift | Grid on / off (closing keeps the pointer where it is) |
 | Anywhere | tap Left Ctrl | Free mode on / off |
 | Grid | two letters (row, column) | Jump to that cell |
 | Grid | 1-9 | Refine inside the cell (3x3) |
