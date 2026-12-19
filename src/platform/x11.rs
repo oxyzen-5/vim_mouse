@@ -444,6 +444,12 @@ impl Io for X11 {
         true
     }
 
+    fn panel(&mut self) {
+        if let Some(s) = &self.snapper {
+            s.ask(Job::Panel);
+        }
+    }
+
     fn menu_open(&mut self, id: u64) -> bool {
         let Some(s) = &self.snapper else { return false };
         s.ask(Job::MenuOpen { id });

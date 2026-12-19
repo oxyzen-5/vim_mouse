@@ -114,6 +114,8 @@ pub enum Event {
     /// The answer to `Io::menu_open` number `id`: a desktop menu (a tray or top bar
     /// menu) is open, which is what holds the keyboard.
     MenuOpen { id: u64, open: bool },
+    /// The answer to `Io::panel`: where the desktop panel's buttons are.
+    Panel { rects: Vec<Rect> },
 }
 
 /// Pointer, monitors and keyboard grab: everything the controller touches.
@@ -161,6 +163,10 @@ pub trait Io {
     fn menu_open(&mut self, _id: u64) -> bool {
         false
     }
+    /// Ask, in the background, where the desktop panel's buttons (tray icons, GNOME's
+    /// top bar) are; the answer comes as `Event::Panel`, or never where the platform
+    /// can't tell.
+    fn panel(&mut self) {}
 }
 
 /// An overlay window: borderless, transparent, always on top, never focused,

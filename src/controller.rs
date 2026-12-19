@@ -253,6 +253,10 @@ pub struct Controller {
     ident_id: u64,
     /// Number of the last "is a menu holding the keyboard?" question.
     menu_id: u64,
+    /// The desktop panel's buttons, as last found (asked as the grid or free mode
+    /// opens). A click on one lets go of the keyboard first: the menu it opens takes
+    /// it, and can't while vim_mouse holds it.
+    pub panel: Vec<Rect>,
     seen: Option<(Point, Option<Elem>)>,
     /// Number of the last hint-mode question; the hint the pointer went to, to learn
     /// from once it is clicked.
@@ -356,6 +360,7 @@ impl Controller {
             hot_cands: Vec::new(),
             ident_id: 0,
             menu_id: 0,
+            panel: Vec::new(),
             seen: None,
             hint_id: 0,
             hint_pick: None,
@@ -536,6 +541,7 @@ impl Controller {
         self.screen_idx = screens.iter().position(|s| s.contains(here)).unwrap_or(0);
         // asked before the overlay shows; it never takes the focus anyway
         self.focus = io.focus();
+        io.panel();
         if let Some(s) = screens.get(self.screen_idx) {
             self.grid.show_on(*s);
             self.show_hot(io);
@@ -867,6 +873,17 @@ impl Controller {
                 2500,
                 self.now,
             );
+            return;
+        }
+        if !self.post_click && self.on_panel(io.cursor()) {
+            // a tray icon or top bar button: its menu takes the keyboard as it opens,
+            // so let go first (no double click: it would only close the menu again)
+            let right = self.held_mod(&self.g_right_mod.clone());
+            let kind = if right { ActionKind::Right } else { ActionKind::Click(1) };
+            self.record(Action { pick: self.current_pick(), kind });
+            self.end_grid(false, io);
+            io.click(if right { Button::Right } else { Button::Left });
+            self.ui.ripple(io.cursor(), if right { Kind::Drag } else { Kind::Grid }, self.now);
             return;
         }
         if self.held_mod(&self.g_right_mod.clone()) {
@@ -1286,6 +1303,7 @@ impl Controller {
             return;
         }
         self.mode = Mode::Free;
+        io.panel();
         self.vel = [0.0; 2];
         self.move_acc = [0.0; 2];
         self.scroll_acc = [0.0; 2];
@@ -1298,6 +1316,11 @@ impl Controller {
             Kind::Free,
         )));
         self.update_hud();
+    }
+
+    /// `p` is on one of the desktop panel's buttons.
+    fn on_panel(&self, p: Point) -> bool {
+        self.panel.iter().any(|r| r.contains(p))
     }
 
     pub fn exit_free(&mut self, io: &mut dyn Io) {
@@ -1324,6 +1347,10 @@ impl Controller {
             self.ui.hide_help();
         } else if kid == self.f_exit {
             self.exit_free(io);
+        } else if let Some(&btn) = self.f_buttons.get(kid).filter(|_| self.on_panel(io.cursor())) {
+            // a tray icon or top bar button: leave free mode so its menu gets the keyboard
+            self.exit_free(io);
+            io.click(btn);
         } else if let Some(&btn) = self.f_buttons.get(kid) {
             if !self.buttons_down.contains(&btn) {
                 // X11 autorepeat sends release+press pairs

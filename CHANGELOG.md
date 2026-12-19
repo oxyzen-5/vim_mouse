@@ -9,6 +9,10 @@
 - When the keyboard can't be taken because a GNOME Shell menu is open, the message says
   so (arrow keys and Enter pick its item, Esc closes it) instead of "Another app is
   holding the keyboard; try again".
+- A click on a tray icon or top bar button (from the grid, a hint or free mode) lets go of
+  the keyboard first, so the menu it opens gets it: arrow keys and Enter work in the menu.
+  Before, vim_mouse still held the keyboard for a possible double click, and the menu
+  opened without it.
 
 ## v1.3.2 - 2026-12-19
 

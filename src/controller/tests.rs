@@ -264,6 +264,36 @@ fn grab_failure_keeps_idle() {
 }
 
 #[test]
+fn a_click_on_a_panel_button_lets_go_of_the_keyboard_first() {
+    // the top bar's tray icon at (1191, 0, 40, 40): its menu takes the keyboard as it opens
+    let mut t = hinted();
+    t.ctl.panel = vec![Rect::new(1191, 0, 40, 40)];
+    t.io.pos = (1210, 20);
+    t.tap("space");
+    assert_eq!(t.io.grab_at_click, vec![false], "the grab went before the click");
+    assert_eq!(t.mode(), Mode::Idle);
+    // elsewhere a click keeps the grab, for a double click
+    let mut t = hinted();
+    t.ctl.panel = vec![Rect::new(1191, 0, 40, 40)];
+    t.tap("d");
+    t.tap("space");
+    assert_eq!(t.io.grab_at_click, vec![true]);
+}
+
+#[test]
+fn a_free_mode_click_on_a_panel_button_leaves_free_mode_first() {
+    let mut t = T::new();
+    t.tap("ctrl");
+    assert_eq!(t.mode(), Mode::Free);
+    t.ctl.panel = vec![Rect::new(1191, 0, 40, 40)];
+    t.io.pos = (1210, 20);
+    let click = t.ctl.f_buttons.iter().find(|(_, b)| **b == Button::Left).map(|(k, _)| k.clone()).unwrap();
+    t.tap(&click);
+    assert_eq!(t.mode(), Mode::Idle);
+    assert_eq!(t.io.grab_at_click, vec![false]);
+}
+
+#[test]
 fn a_failed_grab_says_when_an_open_menu_holds_the_keyboard() {
     let mut t = T::new();
     t.io.fail = true;

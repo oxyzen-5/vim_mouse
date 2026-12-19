@@ -14,6 +14,8 @@
 //! - `Job::Hints`: every clickable element showing in the focused window, and the
 //!   desktop panel's buttons (on GNOME, the top bar's menus and tray icons), which
 //!   the overlay draws over.
+//! - `Job::Panel`, as the grid or free mode opens: where the panel's buttons are, so
+//!   a click on one lets go of the keyboard first (the menu it opens takes it).
 //! - `Job::MenuOpen`, when the keyboard could not be taken: whether a GNOME Shell
 //!   menu is open (it keeps the keyboard while it is), to say so.
 //!
@@ -69,6 +71,7 @@ pub enum Job {
     /// `focus`: the focused app's process and window, when known.
     Hints { id: u64, focus: Option<(u32, Rect)> },
     MenuOpen { id: u64 },
+    Panel,
 }
 
 pub struct Snapper {
@@ -93,17 +96,18 @@ fn worker(rx: Receiver<Job>, out: Sender<Event>) {
     let mut bus = Bus { conn: None, failed: None, apps: HashMap::new(), shell: None };
     while let Ok(first) = rx.recv() {
         // only the newest question of each kind matters: the grid has moved on
-        let (mut snap, mut ident, mut hints, mut menu) = (None, None, None, None);
+        let (mut snap, mut ident, mut hints, mut menu, mut panel) = (None, None, None, None, None);
         for job in std::iter::once(first).chain(rx.try_iter()) {
             match job {
                 Job::Snap { .. } => snap = Some(job),
                 Job::Identify { .. } => ident = Some(job),
                 Job::Hints { .. } => hints = Some(job),
                 Job::MenuOpen { .. } => menu = Some(job),
+                Job::Panel => panel = Some(job),
             }
         }
         // a short answer someone waits for first, then what is on screen: hints, the rings
-        for job in [menu, hints, snap, ident].into_iter().flatten() {
+        for job in [menu, panel, hints, snap, ident].into_iter().flatten() {
             let ev = match job {
                 Job::Snap { id, pid, win, targets } => {
                     let n = targets.len();
@@ -127,6 +131,10 @@ fn worker(rx: Receiver<Job>, out: Sender<Event>) {
                 Job::MenuOpen { id } => {
                     let open = rt.block_on(async { tokio::time::timeout(JOB, bus.menu_open()).await.ok() });
                     Event::MenuOpen { id, open: open.unwrap_or(false) }
+                }
+                Job::Panel => {
+                    let found = rt.block_on(async { tokio::time::timeout(HINT_TIME, bus.panel()).await.ok() });
+                    Event::Panel { rects: found.unwrap_or_default() }
                 }
             };
             if out.send(ev).is_err() {
@@ -275,6 +283,17 @@ impl Bus {
             out.extend(found);
         }
         Some((out, complete))
+    }
+
+    /// Where the panel's buttons are.
+    async fn panel(&mut self) -> Vec<Rect> {
+        let Some(c) = self.connect().await else { return Vec::new() };
+        let Some(shell) = self.shell(&c).await else { return Vec::new() };
+        let found = panel_buttons(&c, &shell).await;
+        if found.is_empty() {
+            self.shell = None;
+        }
+        found.into_iter().map(|(r, _)| r).collect()
     }
 
     /// A GNOME Shell menu is open: one of its menu items is showing.
