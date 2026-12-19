@@ -1,10 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- With the number grid up, the other grid letters breathe with the green ring: from
-  see-through when the ring is white to solid when it is green.
-
 ## v1.2.0 - 2026-12-19
 
 - MIT licence (`LICENSE`).

@@ -48,8 +48,6 @@ impl Rgba {
 }
 
 const WHITE: Rgba = Rgba(255, 255, 255, 255);
-/// Opacity (of 255) of the other grid letters at the low point of the breath.
-const BODY_LOW: f64 = 100.0;
 /// Letters on the cells around the 3x3 panel breathe between white and this bright
 /// green, so they mark where it is.
 const AROUND: Rgba = Rgba(60, 255, 110, 255);
@@ -391,9 +389,6 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
     // the edge fades with its letters: faint rows get a faint edge, not dark smudges
     let edge = |fill: Rgba| t.halo.alpha(fill.3 as f64 * 0.85);
     let around = mix(ink, AROUND, pulse);
-    // with the number grid up, the other letters breathe with the ring: from
-    // see-through (ring white) to solid (ring green); on the main grid they stay solid
-    let body = if g.cell.is_some() { ink.alpha(BODY_LOW + (ink.3 as f64 - BODY_LOW) * pulse.clamp(0.0, 1.0) as f64) } else { ink };
     // keep labels out from under the 3x3 panel so the page behind it stays clear
     let clear = g.cell.map(|_| {
         let s = g.sub_rect();
@@ -416,7 +411,7 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
             let (mx, my) = (x + cw / 2.0, y + ch / 2.0);
             match row_sel {
                 None if near => two_tone(&mut cv, px, mx, my, &a, &b, around, edge(around), t.outline),
-                None => two_tone(&mut cv, px, mx, my, &a, &b, body, edge(body), t.outline),
+                None => two_tone(&mut cv, px, mx, my, &a, &b, ink, edge(ink), t.outline),
                 Some(sel) if sel == r => {
                     // only the second key matters now
                     GRID_TEXT.with(|text| {
@@ -823,10 +818,6 @@ mod tests {
         let white = draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0);
         let lit = draw_grid(&g, &theme, &text, 1.0, (0, 0), 1.0);
         assert_eq!(green(&white), 0, "at rest the ring is white");
-        // the other letters breathe too: see-through at rest, solid at the peak
-        // (top rows, far from the panel; dim and outline are off, so only letters paint)
-        let corner = |pm: &Pixmap| pm.pixels().iter().take(1280 * 60).map(|p| p.alpha()).max().unwrap_or(0);
-        assert!(corner(&white) < 120 && corner(&lit) > 200, "{} {}", corner(&white), corner(&lit));
         assert!(green(&lit) > 200, "{}", green(&lit));
         // the space between the ring and the panel is fully transparent (no dim)...
         let dimmed = Config { theme: crate::config::Theme { dim: 0.5, ..Default::default() }, ..Default::default() };
