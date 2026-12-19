@@ -126,6 +126,10 @@ All keys pass through to your apps until you tap a hotkey on its own
   keys, in reading order, so a window labels the same way each time. Labels are
   prefix-free: the last key of one moves the pointer to the element's centre and outlines
   it. A hint you click teaches its usual target too. Works while dragging, to pick the drop.
+  On GNOME the top bar's buttons and tray icons get labels too, also with no window
+  focused. Once a tray menu is open, GNOME Shell holds the keyboard and draws the menu
+  over every window: pick its item with the arrow keys and Enter (vim_mouse says so
+  if you press its keys then).
 - **Pointer glide**: grid jumps ease to the target in about 80 ms so the eye can follow
   (`theme.animate_ms`, 0 = jump). A click always waits for the pointer to arrive.
 - **Drags**: a dashed line runs from where the drag started to the drop point.

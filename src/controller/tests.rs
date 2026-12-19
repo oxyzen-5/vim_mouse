@@ -28,6 +28,9 @@ struct FakeIo {
     /// Hint questions asked; `no_hints`: the platform can't answer them.
     hint_asks: Vec<u64>,
     no_hints: bool,
+    /// Menu questions asked; `menus`: the platform can answer them.
+    menu_asks: Vec<u64>,
+    menus: bool,
 }
 
 impl Io for FakeIo {
@@ -71,6 +74,10 @@ impl Io for FakeIo {
         self.hint_asks.push(id);
         !self.no_hints
     }
+    fn menu_open(&mut self, id: u64) -> bool {
+        self.menu_asks.push(id);
+        self.menus
+    }
 }
 
 struct T {
@@ -105,6 +112,8 @@ impl T {
                 idents: vec![],
                 hint_asks: vec![],
                 no_hints: false,
+                menu_asks: vec![],
+                menus: false,
             },
             now,
             cfg,
@@ -252,6 +261,26 @@ fn grab_failure_keeps_idle() {
     t.tap("ctrl");
     assert_eq!(t.mode(), Mode::Idle);
     assert_eq!(t.ctl.ui.toasts.last().map(|x| x.kind), Some(Kind::Warn));
+}
+
+#[test]
+fn a_failed_grab_says_when_an_open_menu_holds_the_keyboard() {
+    let mut t = T::new();
+    t.io.fail = true;
+    t.io.menus = true;
+    t.tap("shift");
+    assert_eq!(t.mode(), Mode::Idle);
+    assert!(t.ctl.ui.toasts.is_empty(), "waits for the answer");
+    let id = *t.io.menu_asks.last().expect("asked about menus");
+    t.ctl.on_menu_open(id, true);
+    assert!(t.ctl.ui.toasts.last().unwrap().text.contains("a menu is open"));
+    // an older answer, or no menu: the general message
+    t.tap("shift");
+    let id2 = *t.io.menu_asks.last().unwrap();
+    t.ctl.on_menu_open(id, true);
+    assert_eq!(t.ctl.ui.toasts.len(), 1);
+    t.ctl.on_menu_open(id2, false);
+    assert!(t.ctl.ui.toasts.last().unwrap().text.contains("Another app"));
 }
 
 #[test]

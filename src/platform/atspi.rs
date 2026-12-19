@@ -1,6 +1,6 @@
 //! AT-SPI (the Linux accessibility bus): which clickable element is under a point.
 //!
-//! Two questions, both answered later as events, so a slow or hung app never holds up
+//! Questions, all answered later as events, so a slow or hung app never holds up
 //! the grid:
 //! - `Job::Identify`: which element is at the point a grid pick just landed on, so the
 //!   spot can remember it (a role and a name: "push button Send").
@@ -10,6 +10,12 @@
 //!
 //! One worker thread owns the D-Bus connection (zbus on a small tokio runtime, as the
 //! tray's is) and answers only the newest question of each kind. Every call has a timeout.
+//!
+//! - `Job::Hints`: every clickable element showing in the focused window, and the
+//!   desktop panel's buttons (on GNOME, the top bar's menus and tray icons), which
+//!   the overlay draws over.
+//! - `Job::MenuOpen`, when the keyboard could not be taken: whether a GNOME Shell
+//!   menu is open (it keeps the keyboard while it is), to say so.
 //!
 //! What an app exposes is up to the app: GTK and Qt apps answer at once; Chromium
 //! and Electron apps (Chrome, VS Code, Slack) show only their window until
@@ -37,6 +43,14 @@ const WALK_BUDGET: usize = 400;
 /// Hint mode reads more of the tree, for longer, and labels what it found by then.
 const HINT_BUDGET: usize = 3000;
 const HINT_TIME: Duration = Duration::from_millis(1500);
+/// Panel buttons read at most this many elements of the shell's tree.
+const PANEL_BUDGET: usize = 600;
+/// AT-SPI role of a menu: what GNOME Shell's top bar buttons and tray icons are.
+const ROLE_MENU: u32 = 33;
+/// AT-SPI role of a menu's item: one showing means a shell menu is open.
+const ROLE_MENU_ITEM: u32 = 35;
+/// A panel button is no taller than this; a menu that is open is not one.
+const PANEL_MAX_H: i32 = 100;
 /// The SHOWING bit of the AT-SPI state set (state 25, in the first word).
 const SHOWING: u32 = 1 << 25;
 
@@ -52,7 +66,9 @@ const SCREEN: u32 = 0;
 pub enum Job {
     Snap { id: u64, pid: u32, win: Rect, targets: Vec<(Point, Option<Elem>)> },
     Identify { id: u64, pid: u32, win: Rect, point: Point },
-    Hints { id: u64, pid: u32, win: Rect },
+    /// `focus`: the focused app's process and window, when known.
+    Hints { id: u64, focus: Option<(u32, Rect)> },
+    MenuOpen { id: u64 },
 }
 
 pub struct Snapper {
@@ -74,19 +90,20 @@ impl Snapper {
 
 fn worker(rx: Receiver<Job>, out: Sender<Event>) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-    let mut bus = Bus { conn: None, failed: None, apps: HashMap::new() };
+    let mut bus = Bus { conn: None, failed: None, apps: HashMap::new(), shell: None };
     while let Ok(first) = rx.recv() {
         // only the newest question of each kind matters: the grid has moved on
-        let (mut snap, mut ident, mut hints) = (None, None, None);
+        let (mut snap, mut ident, mut hints, mut menu) = (None, None, None, None);
         for job in std::iter::once(first).chain(rx.try_iter()) {
             match job {
                 Job::Snap { .. } => snap = Some(job),
                 Job::Identify { .. } => ident = Some(job),
                 Job::Hints { .. } => hints = Some(job),
+                Job::MenuOpen { .. } => menu = Some(job),
             }
         }
-        // what is on screen now first: hints, then the rings
-        for job in [hints, snap, ident].into_iter().flatten() {
+        // a short answer someone waits for first, then what is on screen: hints, the rings
+        for job in [menu, hints, snap, ident].into_iter().flatten() {
             let ev = match job {
                 Job::Snap { id, pid, win, targets } => {
                     let n = targets.len();
@@ -101,11 +118,15 @@ fn worker(rx: Receiver<Job>, out: Sender<Event>) {
                         .flatten();
                     Event::Identified { id, point, elem }
                 }
-                Job::Hints { id, pid, win } => {
+                Job::Hints { id, focus } => {
                     // the walk stops itself on time; this only guards a hung connect
-                    let found = rt.block_on(async { tokio::time::timeout(HINT_TIME + JOB, bus.hints(pid, win)).await.ok() });
+                    let found = rt.block_on(async { tokio::time::timeout(HINT_TIME + JOB * 2, bus.hints(focus)).await.ok() });
                     let (targets, complete) = found.flatten().unwrap_or((Vec::new(), false));
                     Event::Hints { id, targets, complete }
+                }
+                Job::MenuOpen { id } => {
+                    let open = rt.block_on(async { tokio::time::timeout(JOB, bus.menu_open()).await.ok() });
+                    Event::MenuOpen { id, open: open.unwrap_or(false) }
                 }
             };
             if out.send(ev).is_err() {
@@ -120,6 +141,8 @@ struct Bus {
     failed: Option<Instant>,
     /// Process id → the app's name on the accessibility bus.
     apps: HashMap<u32, String>,
+    /// GNOME Shell's root, once found.
+    shell: Option<Node>,
 }
 
 /// An element: its bus name and object path.
@@ -234,9 +257,50 @@ impl Bus {
         best.map(|(f, _)| (c, f))
     }
 
-    async fn hints(&mut self, pid: u32, win: Rect) -> Option<(Vec<(Rect, Option<Elem>)>, bool)> {
-        let (c, frame) = self.frame(pid, win).await?;
-        Some(clickables(&c, &frame, win).await)
+    /// The focused window's clickable elements, then the panel's buttons.
+    async fn hints(&mut self, focus: Option<(u32, Rect)>) -> Option<(Vec<(Rect, Option<Elem>)>, bool)> {
+        let c = self.connect().await?;
+        let (mut out, complete) = match focus {
+            Some((pid, win)) => match self.frame(pid, win).await {
+                Some((c, frame)) => clickables(&c, &frame, win).await,
+                None => (Vec::new(), true),
+            },
+            None => (Vec::new(), true),
+        };
+        if let Some(shell) = self.shell(&c).await {
+            let found = panel_buttons(&c, &shell).await;
+            if found.is_empty() {
+                self.shell = None; // restarted, or no panel: look it up again next time
+            }
+            out.extend(found);
+        }
+        Some((out, complete))
+    }
+
+    /// A GNOME Shell menu is open: one of its menu items is showing.
+    async fn menu_open(&mut self) -> bool {
+        let Some(c) = self.connect().await else { return false };
+        let Some(shell) = self.shell(&c).await else { return false };
+        menu_item_showing(&c, &shell).await
+    }
+
+    /// GNOME Shell's root on the bus: it draws the top bar. It registers even with
+    /// the desktop's accessibility setting off.
+    async fn shell(&mut self, c: &Connection) -> Option<Node> {
+        if let Some(n) = &self.shell {
+            return Some(n.clone());
+        }
+        let list: Vec<(String, OwnedObjectPath)> =
+            call(c, "org.a11y.atspi.Registry", ROOT, ACCESSIBLE, "GetChildren", &()).await?;
+        for (dest, _) in list {
+            let name: Option<zbus::zvariant::OwnedValue> =
+                call(c, &dest, ROOT, "org.freedesktop.DBus.Properties", "Get", &(ACCESSIBLE, "Name")).await;
+            if name.and_then(|n| String::try_from(n).ok()).as_deref() == Some("gnome-shell") {
+                self.shell = Some((dest, ROOT.to_string()));
+                return self.shell.clone();
+            }
+        }
+        None
     }
 
     async fn identify(&mut self, pid: u32, win: Rect, p: Point) -> Option<Elem> {
@@ -401,4 +465,92 @@ async fn clickables(c: &Connection, frame: &Node, win: Rect) -> (Vec<(Rect, Opti
         }
     }
     (out, true)
+}
+
+/// The panel's buttons showing in GNOME Shell's tree: its top bar menus and tray
+/// icons (role menu, panel high). Read breadth first through what is showing.
+async fn panel_buttons(c: &Connection, shell: &Node) -> Vec<(Rect, Option<Elem>)> {
+    let deadline = Instant::now() + HINT_TIME / 2;
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::from([shell.clone()]);
+    let mut read = 0;
+    while let Some(node) = queue.pop_front() {
+        if read >= PANEL_BUDGET || Instant::now() >= deadline {
+            break;
+        }
+        let kids = children(c, &node).await;
+        let mut set = tokio::task::JoinSet::new();
+        for (i, kid) in kids.iter().enumerate() {
+            let (c, kid) = (c.clone(), kid.clone());
+            set.spawn(async move {
+                let states: Vec<u32> = call(&c, &kid.0, &kid.1, ACCESSIBLE, "GetState", &()).await.unwrap_or_default();
+                if !states.first().is_some_and(|w| w & SHOWING != 0) {
+                    return (i, false, None);
+                }
+                let role: Option<u32> = call(&c, &kid.0, &kid.1, ACCESSIBLE, "GetRole", &()).await;
+                let mut button = None;
+                if role == Some(ROLE_MENU) {
+                    if let Some(r) = extents(&c, &kid).await.filter(|r| r.h <= PANEL_MAX_H) {
+                        button = Some((r, elem(&c, &kid).await));
+                    }
+                }
+                (i, true, button)
+            });
+        }
+        let mut info = Vec::new();
+        while let Some(Ok(r)) = set.join_next().await {
+            info.push(r);
+        }
+        info.sort_by_key(|(i, ..)| *i);
+        for (i, showing, button) in info {
+            read += 1;
+            match button {
+                // a button: what is inside it is its icon and label, and its menu
+                Some(b) => out.push(b),
+                None if showing => queue.push_back(kids[i].clone()),
+                None => {}
+            }
+        }
+    }
+    out
+}
+
+/// One of the shell's menu items is showing: read through what is showing, breadth
+/// first, until one is found. A closed menu's items are not showing, nor read.
+async fn menu_item_showing(c: &Connection, shell: &Node) -> bool {
+    let mut queue = std::collections::VecDeque::from([shell.clone()]);
+    let mut read = 0;
+    while let Some(node) = queue.pop_front() {
+        if read >= PANEL_BUDGET {
+            return false;
+        }
+        let kids = children(c, &node).await;
+        let mut set = tokio::task::JoinSet::new();
+        for (i, kid) in kids.iter().enumerate() {
+            let (c, kid) = (c.clone(), kid.clone());
+            set.spawn(async move {
+                let states: Vec<u32> = call(&c, &kid.0, &kid.1, ACCESSIBLE, "GetState", &()).await.unwrap_or_default();
+                if !states.first().is_some_and(|w| w & SHOWING != 0) {
+                    return (i, false, false);
+                }
+                let role: Option<u32> = call(&c, &kid.0, &kid.1, ACCESSIBLE, "GetRole", &()).await;
+                (i, true, role == Some(ROLE_MENU_ITEM))
+            });
+        }
+        let mut info = Vec::new();
+        while let Some(Ok(r)) = set.join_next().await {
+            info.push(r);
+        }
+        info.sort_by_key(|(i, ..)| *i);
+        for (i, showing, item) in info {
+            read += 1;
+            if item {
+                return true;
+            }
+            if showing {
+                queue.push_back(kids[i].clone());
+            }
+        }
+    }
+    false
 }

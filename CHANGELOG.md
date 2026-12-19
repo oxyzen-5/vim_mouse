@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Hints: on GNOME the top bar's buttons and tray icons get labels as well as the focused
+  window's buttons, and hint mode works with no window focused. Pick a tray icon to open
+  its menu; the menu itself belongs to GNOME Shell, which keeps the keyboard and draws it
+  over the overlay, so its items are picked with the arrow keys and Enter.
+- When the keyboard can't be taken because a GNOME Shell menu is open, the message says
+  so (arrow keys and Enter pick its item, Esc closes it) instead of "Another app is
+  holding the keyboard; try again".
+
 ## v1.3.2 - 2026-12-19
 
 - Grid: the letters of a usual target stay on top. Its ring, and the outline and dot of

@@ -111,6 +111,9 @@ pub enum Event {
     /// The answer to `Io::hints` number `id`: the clickable elements showing in the
     /// focused window. `complete`: all of its tree was read (else the first part).
     Hints { id: u64, targets: Vec<(Rect, Option<Elem>)>, complete: bool },
+    /// The answer to `Io::menu_open` number `id`: a desktop menu (a tray or top bar
+    /// menu) is open, which is what holds the keyboard.
+    MenuOpen { id: u64, open: bool },
 }
 
 /// Pointer, monitors and keyboard grab: everything the controller touches.
@@ -146,9 +149,16 @@ pub trait Io {
     /// the answer comes as `Event::Identified`.
     fn identify(&mut self, _id: u64, _point: Point) {}
     /// Ask, in the background, for every clickable element showing in that app's
-    /// focused window; the answer comes as `Event::Hints`. False where the platform
+    /// focused window, and the desktop panel's buttons (tray icons) where the
+    /// platform can find them; the answer comes as `Event::Hints`. False where the platform
     /// can't tell, so nothing will come.
     fn hints(&mut self, _id: u64) -> bool {
+        false
+    }
+    /// Ask, in the background, whether a desktop menu (GNOME Shell's tray and top
+    /// bar menus) is open; the answer comes as `Event::MenuOpen`. False where the
+    /// platform can't tell, so nothing will come.
+    fn menu_open(&mut self, _id: u64) -> bool {
         false
     }
 }

@@ -75,6 +75,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
                 Event::Snapped { id, found } => ctl.on_snapped(id, &found),
                 Event::Identified { id, point, elem } => ctl.on_identified(id, point, elem),
                 Event::Hints { id, targets, complete } => ctl.on_hints(id, targets, complete),
+                Event::MenuOpen { id, open } => ctl.on_menu_open(id, open),
             }
         }
         let now = Instant::now();

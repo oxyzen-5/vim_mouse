@@ -251,6 +251,8 @@ pub struct Controller {
     hot_cands: Vec<((usize, usize), Point, Option<Elem>)>,
     /// Number of the last "what is at this point" question, and its latest answer.
     ident_id: u64,
+    /// Number of the last "is a menu holding the keyboard?" question.
+    menu_id: u64,
     seen: Option<(Point, Option<Elem>)>,
     /// Number of the last hint-mode question; the hint the pointer went to, to learn
     /// from once it is clicked.
@@ -353,6 +355,7 @@ impl Controller {
             snap_id: 0,
             hot_cands: Vec::new(),
             ident_id: 0,
+            menu_id: 0,
             seen: None,
             hint_id: 0,
             hint_pick: None,
@@ -377,9 +380,26 @@ impl Controller {
         self.tap = None;
         let ok = io.set_grab(on);
         if !ok {
-            self.ui.toast("Another app is holding the keyboard; try again", Kind::Warn, 2500, self.now);
+            // a desktop menu is the usual holder: ask, and say which once answered
+            self.menu_id += 1;
+            if !io.menu_open(self.menu_id) {
+                self.on_menu_open(self.menu_id, false);
+            }
         }
         ok
+    }
+
+    /// Why the keyboard could not be taken, once the platform has looked.
+    pub fn on_menu_open(&mut self, id: u64, open: bool) {
+        if id != self.menu_id {
+            return;
+        }
+        if open {
+            let msg = "a menu is open and has the keyboard  ·  arrow keys and Enter pick its item, Esc closes it";
+            self.ui.toast(msg, Kind::Warn, 3500, self.now);
+        } else {
+            self.ui.toast("Another app is holding the keyboard; try again", Kind::Warn, 2500, self.now);
+        }
     }
 
     fn held_mod(&self, group: &str) -> bool {

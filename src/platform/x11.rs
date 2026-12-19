@@ -438,13 +438,16 @@ impl Io for X11 {
     }
 
     fn hints(&mut self, id: u64) -> bool {
-        match (&self.snapper, self.last_focus.get()) {
-            (Some(s), Some((pid, win))) => {
-                s.ask(Job::Hints { id, pid, win });
-                true
-            }
-            _ => false,
-        }
+        // with no window focused (the desktop) the panel's buttons are still labelled
+        let Some(s) = &self.snapper else { return false };
+        s.ask(Job::Hints { id, focus: self.last_focus.get() });
+        true
+    }
+
+    fn menu_open(&mut self, id: u64) -> bool {
+        let Some(s) = &self.snapper else { return false };
+        s.ask(Job::MenuOpen { id });
+        true
     }
 }
 
