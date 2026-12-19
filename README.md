@@ -1,4 +1,4 @@
-# vim_mouse
+# <img src="assets/icon.png" width="48" height="48" alt="" align="top"> vim_mouse
 
 Control the mouse from the keyboard on Linux (X11), Windows and macOS: a grid overlay
 for jumping anywhere, and a free mode for smooth movement, clicks, drags and scrolling.
@@ -16,7 +16,19 @@ cargo build --release
 ./target/release/vim_mouse
 ```
 
-Quit from the tray icon (where the desktop shows one) or with Ctrl+C in the terminal.
+Quit from the tray icon (where the desktop shows one) or with Ctrl+C in the terminal. The
+tray's *Restart* quits and starts vim_mouse again with the same arguments, which also picks
+up a binary you have just rebuilt.
+
+### Download
+
+Tagged versions are built by GitHub Actions and attached to the
+[releases](https://github.com/oxyzen-5/vim_mouse/releases): a Linux x86_64 `.tar.gz`, a
+Windows x64 `.zip` and a macOS universal (Apple silicon and Intel) `.tar.gz`, each with
+`SHA256SUMS`. The builds are not signed, so Windows SmartScreen and macOS Gatekeeper warn on
+first start. To make a release, set `version` in `Cargo.toml`, rename the CHANGELOG's
+*Unreleased* heading to `## vX.Y.Z - date`, commit, then push the tag:
+`git tag vX.Y.Z && git push origin vX.Y.Z`.
 
 | Platform | Status |
 | --- | --- |
@@ -185,4 +197,4 @@ CARGO_TARGET_DIR=target-mac cargo check --target x86_64-apple-darwin
 | `src/platform/` | One backend per OS: `x11.rs`, `windows.rs`, `macos.rs` |
 | `config.example.yaml` | Every setting with its default |
 | `CHANGELOG.md` | What changed in each version |
-| `assets/` | DejaVu Sans Bold for all text, DejaVu Sans ExtraLight for the grid letters (Bitstream Vera licence) |
+| `assets/` | DejaVu Sans Bold for all text, DejaVu Sans ExtraLight for the grid letters (Bitstream Vera licence); `icon.png`, the tray icon at 256 px for this README (drawn by `src/platform/icon.rs`) |

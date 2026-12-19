@@ -74,6 +74,9 @@ pub enum Event {
     OpenSettings,
     /// Tray menu: "Demo…".
     OpenDemo,
+    /// Tray menu: "Restart": quit, then start again with the same arguments
+    /// (picks up a rebuilt binary).
+    Restart,
     /// Tray menu: "Quit".
     Quit,
 }
@@ -119,4 +122,10 @@ pub trait Platform: Io {
     fn pixel_ratio(&self, at: Rect) -> f32;
     /// Multiplier for fixed-size UI such as text and the pointer HUD (Windows: DPI / 96).
     fn ui_scale(&self) -> f32;
+    /// Show frame `t` (0 to 1) of the tray icon's start-up animation (`icon::tray_frame`).
+    fn set_tray_frame(&mut self, _t: f32) {}
+    /// Whether the tray host shows the icon yet, so the animation is seen.
+    fn tray_ready(&self) -> bool {
+        true
+    }
 }

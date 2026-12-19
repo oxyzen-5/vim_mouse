@@ -186,7 +186,8 @@ pub struct X11 {
     rx: Receiver<Event>,
     /// Shared with the input thread: which key events to read.
     grabbed: Arc<AtomicBool>,
-    _tray: Option<ksni::blocking::Handle<Tray>>,
+    tray: Option<ksni::blocking::Handle<Tray>>,
+    tray_fetched: Arc<AtomicBool>,
 }
 
 pub fn open(_cfg: &Config) -> Result<Box<dyn Platform>, String> {
@@ -246,7 +247,8 @@ pub fn open(_cfg: &Config) -> Result<Box<dyn Platform>, String> {
     }
     conn.flush().map_err(|e| e.to_string())?;
 
-    let tray = spawn_tray(tx);
+    let tray_fetched = Arc::new(AtomicBool::new(false));
+    let tray = spawn_tray(tx, tray_fetched.clone());
     Ok(Box::new(X11 {
         conn,
         root,
@@ -255,7 +257,8 @@ pub fn open(_cfg: &Config) -> Result<Box<dyn Platform>, String> {
         colormap,
         rx,
         grabbed,
-        _tray: tray,
+        tray,
+        tray_fetched,
     }))
 }
 
@@ -394,6 +397,16 @@ impl Platform for X11 {
 
     fn ui_scale(&self) -> f32 {
         1.0
+    }
+
+    fn tray_ready(&self) -> bool {
+        self.tray_fetched.load(Ordering::SeqCst)
+    }
+
+    fn set_tray_frame(&mut self, t: f32) {
+        if let Some(h) = &self.tray {
+            h.update(|tray: &mut Tray| tray.frame = t);
+        }
     }
 }
 
@@ -567,6 +580,10 @@ impl Drop for XSurface {
 pub struct Tray {
     tx: Sender<Event>,
     enabled: bool,
+    /// start-up animation frame, 0 to 1
+    frame: f32,
+    /// set once the tray host has fetched the icon: it is on screen (or about to be)
+    fetched: Arc<AtomicBool>,
 }
 
 impl ksni::Tray for Tray {
@@ -577,11 +594,18 @@ impl ksni::Tray for Tray {
         "vim_mouse".into()
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let size = 32;
-        let rgba = super::icon::tray_rgba(size);
-        // ARGB32, network byte order
-        let data = rgba.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
-        vec![ksni::Icon { width: size as i32, height: size as i32, data }]
+        self.fetched.store(true, Ordering::SeqCst);
+        // several sizes, so the tray host picks one drawn at its own size
+        // (16 px on GNOME) instead of shrinking a big one
+        [16u32, 22, 24, 32, 48, 64]
+            .into_iter()
+            .map(|size| {
+                let rgba = super::icon::tray_frame(size, self.frame);
+                // ARGB32, network byte order
+                let data = rgba.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+                ksni::Icon { width: size as i32, height: size as i32, data }
+            })
+            .collect()
     }
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip { title: "vim_mouse".into(), ..Default::default() }
@@ -624,6 +648,14 @@ impl ksni::Tray for Tray {
             }
             .into(),
             StandardItem {
+                label: "Restart".into(),
+                activate: Box::new(|t: &mut Self| {
+                    let _ = t.tx.send(Event::Restart);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
                 label: "Quit".into(),
                 activate: Box::new(|t: &mut Self| {
                     let _ = t.tx.send(Event::Quit);
@@ -635,11 +667,11 @@ impl ksni::Tray for Tray {
     }
 }
 
-fn spawn_tray(tx: Sender<Event>) -> Option<ksni::blocking::Handle<Tray>> {
+fn spawn_tray(tx: Sender<Event>, fetched: Arc<AtomicBool>) -> Option<ksni::blocking::Handle<Tray>> {
     use ksni::blocking::TrayMethods;
     // register even when no tray host runs yet (GNOME without the AppIndicator
     // extension): the icon appears as soon as one starts
-    match (Tray { tx, enabled: true }).assume_sni_available(true).spawn() {
+    match (Tray { tx, enabled: true, frame: 0.0, fetched }).assume_sni_available(true).spawn() {
         Ok(h) => Some(h),
         Err(e) => {
             eprintln!("vim_mouse: no tray icon ({e}); quit with Ctrl+C");

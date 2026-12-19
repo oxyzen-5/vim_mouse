@@ -296,11 +296,12 @@ impl Drop for WinSurface {
 // ---------------------------------------------------------------------------
 
 struct Tray {
-    _icon: tray_icon::TrayIcon,
+    icon: tray_icon::TrayIcon,
     enabled: tray_icon::menu::CheckMenuItem,
     help: tray_icon::menu::MenuId,
     settings: tray_icon::menu::MenuId,
     demo: tray_icon::menu::MenuId,
+    restart: tray_icon::menu::MenuId,
     quit: tray_icon::menu::MenuId,
 }
 
@@ -310,17 +311,18 @@ fn make_tray() -> Result<Tray, String> {
     let help = MenuItem::new("Key help", true, None);
     let settings = MenuItem::new("Settings…", true, None);
     let demo = MenuItem::new("Demo…", true, None);
+    let restart = MenuItem::new("Restart", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
-    menu.append_items(&[&enabled, &help, &settings, &demo, &quit]).map_err(|e| e.to_string())?;
-    let icon = tray_icon::Icon::from_rgba(super::icon::tray_rgba(32), 32, 32).map_err(|e| e.to_string())?;
+    menu.append_items(&[&enabled, &help, &settings, &demo, &restart, &quit]).map_err(|e| e.to_string())?;
+    let icon = tray_icon::Icon::from_rgba(super::icon::tray_frame(32, 0.0), 32, 32).map_err(|e| e.to_string())?;
     let tray = tray_icon::TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_icon(icon)
         .with_tooltip("vim_mouse")
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Tray { _icon: tray, help: help.id().clone(), settings: settings.id().clone(), demo: demo.id().clone(), quit: quit.id().clone(), enabled })
+    Ok(Tray { icon: tray, help: help.id().clone(), settings: settings.id().clone(), demo: demo.id().clone(), restart: restart.id().clone(), quit: quit.id().clone(), enabled })
 }
 
 struct Windows {
@@ -460,7 +462,9 @@ impl Windows {
                 out.push(Event::OpenSettings);
             } else if ev.id == t.demo {
                 out.push(Event::OpenDemo);
-            } else if ev.id == t.quit {
+            } else if ev.id == t.restart {
+                    out.push(Event::Restart);
+                } else if ev.id == t.quit {
                 out.push(Event::Quit);
             }
         }
@@ -498,6 +502,13 @@ impl Platform for Windows {
         // SAFETY: plain query.
         let dpi = unsafe { GetDpiForSystem() };
         if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+    }
+
+    fn set_tray_frame(&mut self, t: f32) {
+        let Some(tray) = &self.tray else { return };
+        if let Ok(icon) = tray_icon::Icon::from_rgba(super::icon::tray_frame(32, t), 32, 32) {
+            let _ = tray.icon.set_icon(Some(icon));
+        }
     }
 }
 

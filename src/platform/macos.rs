@@ -191,11 +191,12 @@ extern "C" fn tap_callback(_proxy: *mut c_void, etype: u32, event: CGEventRef, u
 // platform
 // ---------------------------------------------------------------------------
 struct Tray {
-    _icon: TrayIcon,
+    icon: TrayIcon,
     enabled: CheckMenuItem,
     help: MenuId,
     settings: MenuId,
     demo: MenuId,
+    restart: MenuId,
     quit: MenuId,
 }
 
@@ -287,16 +288,20 @@ const NO_PERMISSION: &str = "vim_mouse needs Accessibility permission (and Input
 open System Settings › Privacy & Security › Accessibility, allow this program (or your terminal), \
 then start vim_mouse again";
 
+/// Menu bar icon size in pixels.
+const TRAY_SIZE: u32 = 36;
+
 fn make_tray() -> Result<Tray, String> {
     let menu = Menu::new();
     let enabled = CheckMenuItem::new("Enabled", true, true, None);
     let help = MenuItem::new("Key help", true, None);
     let settings = MenuItem::new("Settings…", true, None);
     let demo = MenuItem::new("Demo…", true, None);
+    let restart = MenuItem::new("Restart", true, None);
     let quit = MenuItem::new("Quit", true, None);
-    menu.append_items(&[&enabled, &help, &settings, &demo, &quit]).map_err(|e| e.to_string())?;
-    let size = 36;
-    let icon = Icon::from_rgba(super::icon::tray_rgba(size), size, size).map_err(|e| e.to_string())?;
+    menu.append_items(&[&enabled, &help, &settings, &demo, &restart, &quit]).map_err(|e| e.to_string())?;
+    let size = TRAY_SIZE;
+    let icon = Icon::from_rgba(super::icon::tray_frame(size, 0.0), size, size).map_err(|e| e.to_string())?;
     let tray_icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_icon(icon)
@@ -304,7 +309,7 @@ fn make_tray() -> Result<Tray, String> {
         .with_tooltip("vim_mouse")
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Tray { _icon: tray_icon, help: help.id().clone(), settings: settings.id().clone(), demo: demo.id().clone(), quit: quit.id().clone(), enabled })
+    Ok(Tray { icon: tray_icon, help: help.id().clone(), settings: settings.id().clone(), demo: demo.id().clone(), restart: restart.id().clone(), quit: quit.id().clone(), enabled })
 }
 
 impl Drop for MacPlatform {
@@ -402,6 +407,8 @@ impl MacPlatform {
                     out.push(Event::OpenSettings);
                 } else if ev.id == tray.demo {
                     out.push(Event::OpenDemo);
+                } else if ev.id == tray.restart {
+                    out.push(Event::Restart);
                 } else if ev.id == tray.quit {
                     out.push(Event::Quit);
                 }
@@ -514,6 +521,13 @@ impl Platform for MacPlatform {
 
     fn ui_scale(&self) -> f32 {
         1.0
+    }
+
+    fn set_tray_frame(&mut self, t: f32) {
+        let Some(tray) = &self.tray else { return };
+        if let Ok(icon) = Icon::from_rgba(super::icon::tray_frame(TRAY_SIZE, t), TRAY_SIZE, TRAY_SIZE) {
+            let _ = tray.icon.set_icon(Some(icon));
+        }
     }
 }
 

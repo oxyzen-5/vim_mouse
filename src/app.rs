@@ -27,7 +27,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
     let mut plat = platform::open(&cfg)?;
     let mut ctl = Controller::new(&cfg, Instant::now());
     let mut pres = Presenter::new(&cfg, plat.as_mut());
-    ctl.ui.toast("vim_mouse ready · tap Left Shift: grid · tap Left Ctrl: free mode", Kind::Info, 2500, Instant::now());
+    ctl.ui.toast("vim_mouse ready · tap Left Shift: grid · tap Left Ctrl: free mode", Kind::Info, READY_TOAST_MS, Instant::now());
     let mut cfg = cfg;
     let mut watcher = Watcher::new(config::config_path(), Instant::now());
     // a config read from disk, waiting for the controller to be idle
@@ -36,10 +36,16 @@ pub fn run(cfg: Config) -> Result<(), String> {
     let mut settings: Option<std::process::Child> = None;
     let mut demo: Option<std::process::Child> = None;
     first_launch(&mut demo, &mut ctl);
+    let mut restart = false;
+    // the tray icon's start-up animation: it starts once the tray host shows the
+    // icon (GNOME takes a moment), and `tray_next` is the next check or frame
+    let launched = Instant::now();
+    let mut tray_start: Option<Instant> = None;
+    let mut tray_next = Some(launched);
 
     'main: while !quit.load(Ordering::SeqCst) {
         let now = Instant::now();
-        let next = [ctl.next_deadline(), pres.next_frame(&ctl)].into_iter().flatten().min();
+        let next = [ctl.next_deadline(), pres.next_frame(&ctl), tray_next].into_iter().flatten().min();
         let timeout = next.map_or(IDLE_WAIT, |d| d.saturating_duration_since(now)).min(IDLE_WAIT);
         for ev in plat.wait(timeout) {
             let io = plat.as_mut() as &mut dyn platform::Io;
@@ -49,6 +55,10 @@ pub fn run(cfg: Config) -> Result<(), String> {
                 Event::ToggleHelp => ctl.ui.toggle_help(),
                 Event::OpenSettings => open_window(&mut settings, "--settings", &mut ctl, Instant::now()),
                 Event::OpenDemo => open_window(&mut demo, "--demo", &mut ctl, Instant::now()),
+                Event::Restart => {
+                    restart = true;
+                    break 'main;
+                }
                 Event::Quit => break 'main,
             }
         }
@@ -77,13 +87,70 @@ pub fn run(cfg: Config) -> Result<(), String> {
             eprintln!("vim_mouse: settings reloaded");
             ctl.ui.toast("settings reloaded", Kind::Info, 1500, now);
         }
+        if tray_next.is_some_and(|at| now >= at) {
+            tray_next = tray_step(&mut tray_start, launched, now, plat.as_mut());
+        }
         ctl.poll(now, plat.as_mut());
         ctl.ui.expire(now, render::RIPPLE_MS);
         pres.update(&ctl, plat.as_mut(), now);
     }
     ctl.shutdown(plat.as_mut());
     pres.hide_all();
+    if restart {
+        // let go of the keyboard, overlays and tray before the new copy takes them
+        drop(pres);
+        drop(plat);
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match std::process::Command::new(exe_path()?).args(&args).spawn() {
+            Ok(c) => eprintln!("vim_mouse: restarting as pid {}", c.id()),
+            Err(e) => return Err(format!("could not restart: {e}")),
+        }
+    }
     Ok(())
+}
+
+/// This program's path. On Linux, once a rebuild has replaced the file, the
+/// kernel reports the old one as "<path> (deleted)"; the new file is at <path>.
+fn exe_path() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let s = exe.to_string_lossy();
+    match s.strip_suffix(" (deleted)") {
+        Some(live) if std::path::Path::new(live).exists() => Ok(live.into()),
+        _ => Ok(exe),
+    }
+}
+
+/// How long the "vim_mouse ready" toast stays. It covers the top panel, so the
+/// tray animation waits for it to go.
+const READY_TOAST_MS: u64 = 2500;
+
+/// How long after the tray host fetches the icon the animation starts (GNOME
+/// fades a new icon in), how often to check for the host, and when to give up.
+const TRAY_SETTLE: Duration = Duration::from_millis(600);
+const TRAY_POLL: Duration = Duration::from_millis(100);
+const TRAY_GIVE_UP: Duration = Duration::from_secs(10);
+
+/// One step of the tray icon's start-up animation; returns when to step next
+/// (None once it has played, or there is no tray host to see it).
+fn tray_step(start: &mut Option<Instant>, launched: Instant, now: Instant, plat: &mut dyn Platform) -> Option<Instant> {
+    let Some(s) = *start else {
+        if plat.tray_ready() {
+            let after_toast = launched + Duration::from_millis(READY_TOAST_MS + 200);
+            *start = Some((now + TRAY_SETTLE).max(after_toast));
+            return *start;
+        }
+        if now.duration_since(launched) > TRAY_GIVE_UP {
+            plat.set_tray_frame(1.0);
+            return None;
+        }
+        return Some(now + TRAY_POLL);
+    };
+    if now < s {
+        return Some(s);
+    }
+    let t = now.duration_since(s).as_secs_f32() * 1000.0 / platform::icon::ANIM_MS as f32;
+    plat.set_tray_frame(t.min(1.0));
+    (t < 1.0).then(|| now + Duration::from_millis(platform::icon::FRAME_MS))
 }
 
 /// Start a window of this binary (`--settings`, `--demo`), unless it is open already.
@@ -93,7 +160,7 @@ fn open_window(child: &mut Option<std::process::Child>, arg: &str, ctl: &mut Con
             return; // still open
         }
     }
-    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(arg).spawn());
+    let started = exe_path().and_then(|exe| std::process::Command::new(exe).arg(arg).spawn().map_err(|e| e.to_string()));
     match started {
         Ok(c) => *child = Some(c),
         Err(e) => ctl.ui.toast(&format!("could not open {}: {e}", arg.trim_start_matches('-')), Kind::Warn, 4000, now),

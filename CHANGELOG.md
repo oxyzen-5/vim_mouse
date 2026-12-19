@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Release builds: pushing a `vX.Y.Z` tag runs GitHub Actions, which tests, builds Linux,
+  Windows and macOS (universal) binaries, and publishes them in a GitHub release with
+  `SHA256SUMS` and that version's CHANGELOG section as the notes.
+- Tray menu: *Restart* quits and starts vim_mouse again with the same arguments (it finds a
+  rebuilt binary on Linux too; *Settings…* and *Demo…* also do now).
+- Tray icon: at start-up a pointer arrow glides in from the corner and rests on the grid
+  (once the tray shows the icon and the "ready" toast, which covers the panel, has gone).
+  The yellow square now fills the icon edge to edge, and Linux trays get it drawn at 16 to
+  64 px, so it is as big and sharp as its neighbours. The README shows the same icon.
+
 - Windows: no console window next to the tray icon (it is built as a windowed app); run
   from a terminal it still prints there. Settings and demo windows open in front on every
   platform.
