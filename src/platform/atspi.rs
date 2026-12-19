@@ -34,6 +34,11 @@ const RETRY: Duration = Duration::from_secs(10);
 const MAX_DEPTH: usize = 24;
 /// Most elements one search for moved targets reads before giving up.
 const WALK_BUDGET: usize = 400;
+/// Hint mode reads more of the tree, for longer, and labels what it found by then.
+const HINT_BUDGET: usize = 3000;
+const HINT_TIME: Duration = Duration::from_millis(1500);
+/// The SHOWING bit of the AT-SPI state set (state 25, in the first word).
+const SHOWING: u32 = 1 << 25;
 
 const NULL: &str = "/org/a11y/atspi/null";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -47,6 +52,7 @@ const SCREEN: u32 = 0;
 pub enum Job {
     Snap { id: u64, pid: u32, win: Rect, targets: Vec<(Point, Option<Elem>)> },
     Identify { id: u64, pid: u32, win: Rect, point: Point },
+    Hints { id: u64, pid: u32, win: Rect },
 }
 
 pub struct Snapper {
@@ -71,15 +77,16 @@ fn worker(rx: Receiver<Job>, out: Sender<Event>) {
     let mut bus = Bus { conn: None, failed: None, apps: HashMap::new() };
     while let Ok(first) = rx.recv() {
         // only the newest question of each kind matters: the grid has moved on
-        let (mut snap, mut ident) = (None, None);
+        let (mut snap, mut ident, mut hints) = (None, None, None);
         for job in std::iter::once(first).chain(rx.try_iter()) {
             match job {
                 Job::Snap { .. } => snap = Some(job),
                 Job::Identify { .. } => ident = Some(job),
+                Job::Hints { .. } => hints = Some(job),
             }
         }
-        // the rings first: they are on screen now
-        for job in [snap, ident].into_iter().flatten() {
+        // what is on screen now first: hints, then the rings
+        for job in [hints, snap, ident].into_iter().flatten() {
             let ev = match job {
                 Job::Snap { id, pid, win, targets } => {
                     let n = targets.len();
@@ -93,6 +100,12 @@ fn worker(rx: Receiver<Job>, out: Sender<Event>) {
                         .block_on(async { tokio::time::timeout(JOB, bus.identify(pid, win, point)).await.ok() })
                         .flatten();
                     Event::Identified { id, point, elem }
+                }
+                Job::Hints { id, pid, win } => {
+                    // the walk stops itself on time; this only guards a hung connect
+                    let found = rt.block_on(async { tokio::time::timeout(HINT_TIME + JOB, bus.hints(pid, win)).await.ok() });
+                    let (targets, complete) = found.flatten().unwrap_or((Vec::new(), false));
+                    Event::Hints { id, targets, complete }
                 }
             };
             if out.send(ev).is_err() {
@@ -221,6 +234,11 @@ impl Bus {
         best.map(|(f, _)| (c, f))
     }
 
+    async fn hints(&mut self, pid: u32, win: Rect) -> Option<(Vec<(Rect, Option<Elem>)>, bool)> {
+        let (c, frame) = self.frame(pid, win).await?;
+        Some(clickables(&c, &frame, win).await)
+    }
+
     async fn identify(&mut self, pid: u32, win: Rect, p: Point) -> Option<Elem> {
         let (c, frame) = self.frame(pid, win).await?;
         let (node, _) = hit(&c, &frame, p).await.found?;
@@ -335,4 +353,52 @@ async fn walk(c: &Connection, frame: &Node, win: Rect, wanted: &[&Elem]) -> (Vec
         }
     }
     (seen, true)
+}
+
+/// Every clickable element showing in the window (read breadth first, children at
+/// once), with its extents and name. Stops at `HINT_BUDGET` elements or `HINT_TIME`;
+/// `complete` says it read the whole tree.
+async fn clickables(c: &Connection, frame: &Node, win: Rect) -> (Vec<(Rect, Option<Elem>)>, bool) {
+    let deadline = Instant::now() + HINT_TIME;
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::from([frame.clone()]);
+    let mut read = 0;
+    while let Some(node) = queue.pop_front() {
+        if read >= HINT_BUDGET || Instant::now() >= deadline {
+            return (out, false);
+        }
+        let kids = children(c, &node).await;
+        let mut set = tokio::task::JoinSet::new();
+        for (i, kid) in kids.iter().enumerate() {
+            let (c, kid) = (c.clone(), kid.clone());
+            set.spawn(async move {
+                let states: Vec<u32> = call(&c, &kid.0, &kid.1, ACCESSIBLE, "GetState", &()).await.unwrap_or_default();
+                let showing = states.first().is_some_and(|w| w & SHOWING != 0);
+                if !showing {
+                    return (i, None, false, None);
+                }
+                let r = extents(&c, &kid).await;
+                let ifaces: Vec<String> = call(&c, &kid.0, &kid.1, ACCESSIBLE, "GetInterfaces", &()).await.unwrap_or_default();
+                let click = ifaces.iter().any(|f| f == ACTION);
+                let e = if click { elem(&c, &kid).await } else { None };
+                (i, r, click, e)
+            });
+        }
+        let mut info = Vec::new();
+        while let Some(Ok(r)) = set.join_next().await {
+            info.push(r);
+        }
+        info.sort_by_key(|(i, ..)| *i);
+        for (i, r, click, e) in info {
+            read += 1;
+            // hidden (another tab, a closed menu) or off the window: nor its children
+            let Some(r) = r.filter(|r| overlaps(*r, win)) else { continue };
+            // a click target, not a whole panel that happens to have actions
+            if click && (r.w < win.w || r.h < win.h) && (r.w as i64 * r.h as i64) * 4 < win.w as i64 * win.h as i64 {
+                out.push((r, e));
+            }
+            queue.push_back(kids[i].clone());
+        }
+    }
+    (out, true)
 }

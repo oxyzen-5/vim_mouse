@@ -212,6 +212,7 @@ pub struct Controller {
     g_next_mon: String,
     g_repeat: String,
     g_history: String,
+    g_hints: String,
     g_sub_keys: Vec<String>,
     tap_keys: HashSet<String>,
     f_dir: HashMap<String, (f64, f64)>,
@@ -251,6 +252,10 @@ pub struct Controller {
     /// Number of the last "what is at this point" question, and its latest answer.
     ident_id: u64,
     seen: Option<(Point, Option<Elem>)>,
+    /// Number of the last hint-mode question; the hint the pointer went to, to learn
+    /// from once it is clicked.
+    hint_id: u64,
+    hint_pick: Option<(Point, Option<Elem>)>,
     /// Digits typed before a pick: how many times the repeat key runs.
     pub count: u32,
     pub replaying: bool,
@@ -304,6 +309,7 @@ impl Controller {
             g_next_mon: norm(&g.next_monitor),
             g_repeat: norm(&g.repeat),
             g_history: norm(&g.history),
+            g_hints: norm(&g.hints),
             g_sub_keys: g.subgrid_keys.chars().map(|c| norm(&c.to_string())).collect(),
             tap_keys,
             f_dir: [
@@ -348,6 +354,8 @@ impl Controller {
             hot_cands: Vec::new(),
             ident_id: 0,
             seen: None,
+            hint_id: 0,
+            hint_pick: None,
             count: 0,
             replaying: false,
             replay_button: false,
@@ -590,6 +598,73 @@ impl Controller {
         self.grid.set_hot_els(rings);
     }
 
+    // ---- hint mode ---------------------------------------------------------------
+    fn enter_hints(&mut self, io: &mut dyn Io) {
+        self.hint_id += 1;
+        self.hint_pick = None;
+        self.close_history();
+        if !io.hints(self.hint_id) {
+            self.ui.toast("hints need the accessibility tree: Linux only for now", Kind::Warn, 2500, self.now);
+            return;
+        }
+        self.grid.set_hint_mode(true);
+        self.ui.toast("finding buttons…", Kind::Grid, 1500, self.now);
+    }
+
+    fn leave_hints(&mut self) {
+        self.hint_id += 1; // an answer still on its way is for nothing now
+        self.hint_pick = None;
+        self.grid.set_hint_mode(false);
+    }
+
+    /// A key in hint mode. False: not a hint key, it does what it always does
+    /// (Space clicks the picked hint, Shift + Space right-clicks it…).
+    fn hint_press(&mut self, kid: &str, io: &mut dyn Io) -> bool {
+        if kid == self.g_cancel {
+            if !self.grid.untype_hint() {
+                self.leave_hints(); // back to the cells
+            }
+        } else if kid == self.g_hints {
+            self.leave_hints();
+        } else if kid == self.g_undo {
+            self.grid.untype_hint();
+        } else {
+            let mut chars = kid.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+            if !self.grid.keys.contains(&c) {
+                return false;
+            }
+            if let Some(h) = self.grid.type_hint(c).cloned() {
+                let at = h.centre();
+                self.hint_pick = Some((at, h.elem.clone()));
+                self.grid_move(Some(at), io);
+            }
+        }
+        true
+    }
+
+    /// The window's clickable elements: label them.
+    pub fn on_hints(&mut self, id: u64, targets: Vec<(Rect, Option<Elem>)>, complete: bool) {
+        if id != self.hint_id || !self.grid.hint_mode {
+            return;
+        }
+        let screen = self.grid.screen;
+        let targets: Vec<_> = targets.into_iter().filter(|(r, _)| screen.contains((r.x + r.w / 2, r.y + r.h / 2))).collect();
+        let usual = self.hot.spots(self.focus.as_ref());
+        let hints = crate::hints::assign(&self.grid.keys, targets, &usual);
+        if hints.is_empty() {
+            self.leave_hints();
+            let msg = "no buttons found in this window (Chrome, Electron: start with --force-renderer-accessibility)";
+            self.ui.toast(msg, Kind::Warn, 3500, self.now);
+            return;
+        }
+        let n = hints.len();
+        self.grid.set_hints(hints);
+        let more = if complete { "" } else { "  ·  the first part of a big window" };
+        let msg = format!("{n} buttons  ·  type a label  ·  {} back to the cells{more}", self.cfg.grid.hints);
+        self.ui.toast(&msg, Kind::Grid, 2500, self.now);
+    }
+
     /// The element at the point a grid pick landed on, for the spot it teaches.
     pub fn on_identified(&mut self, id: u64, point: Point, elem: Option<Elem>) {
         if id != self.ident_id {
@@ -639,6 +714,13 @@ impl Controller {
             return;
         }
         if self.hist_sel.is_some() && self.history_press(kid, io) {
+            return;
+        }
+        if self.grid.hint_mode && self.hint_press(kid, io) {
+            return;
+        }
+        if !self.g_hints.is_empty() && kid == self.g_hints && self.grid.prefix.is_none() && self.grid.cell.is_none() {
+            self.enter_hints(io);
             return;
         }
         // before a pick: digits are a count, the repeat key replays the last action,
@@ -739,6 +821,9 @@ impl Controller {
     }
 
     fn grid_click(&mut self, io: &mut dyn Io) {
+        if self.grid.hint_mode {
+            self.grid.set_hint_mode(false); // the hint picked stays in hint_pick
+        }
         if self.dragging {
             self.drop(io);
             return;
@@ -930,6 +1015,7 @@ impl Controller {
         if let Some(click) = self.pending_click.take() {
             self.record(click);
         }
+        self.hint_pick = None;
         self.post_deadline = None;
         self.post_click = false;
         self.grid.hide();
@@ -980,6 +1066,13 @@ impl Controller {
     /// Remember where a picked action landed (and a drag dropped), for the usual targets.
     /// Actions on the pointer's own spot (no cell picked) teach nothing.
     fn learn(&mut self, a: &Action) {
+        if a.pick.is_none() {
+            // a click on a picked hint: its element, where the hint put the pointer
+            if let Some((p, el)) = self.hint_pick.take() {
+                self.hot.learn(self.focus.as_ref(), p, el.as_ref());
+            }
+            return;
+        }
         let mut at: Vec<Point> = a.pick.clone().and_then(|p| self.resolve(&p)).into_iter().collect();
         if let ActionKind::Drag(Some(to)) = &a.kind {
             at.extend(self.resolve(&to.clone()));

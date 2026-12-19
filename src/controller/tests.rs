@@ -25,6 +25,9 @@ struct FakeIo {
     /// Accessibility questions asked: (id, targets), and (id, point).
     snaps: Vec<(u64, Vec<(Point, Option<Elem>)>)>,
     idents: Vec<(u64, Point)>,
+    /// Hint questions asked; `no_hints`: the platform can't answer them.
+    hint_asks: Vec<u64>,
+    no_hints: bool,
 }
 
 impl Io for FakeIo {
@@ -64,6 +67,10 @@ impl Io for FakeIo {
     fn identify(&mut self, id: u64, point: Point) {
         self.idents.push((id, point));
     }
+    fn hints(&mut self, id: u64) -> bool {
+        self.hint_asks.push(id);
+        !self.no_hints
+    }
 }
 
 struct T {
@@ -96,6 +103,8 @@ impl T {
                 focus: None,
                 snaps: vec![],
                 idents: vec![],
+                hint_asks: vec![],
+                no_hints: false,
             },
             now,
             cfg,
@@ -1348,4 +1357,142 @@ fn a_gone_element_hands_its_ring_to_the_next_usual_target() {
     assert_eq!(t.ctl.grid.hot, vec![(3, 4)]);
     t.typ(&["d", "e"]);
     assert_eq!(t.io.pos, t.ctl.grid.cell_center(3, 4));
+}
+
+// ---- hint mode (;) -----------------------------------------------------------------
+/// Three buttons across the top, and Send at the bottom right.
+fn buttons() -> Vec<(Rect, Option<Elem>)> {
+    vec![
+        (Rect::new(10, 10, 30, 20), None),
+        (Rect::new(100, 10, 30, 20), None),
+        (Rect::new(200, 10, 30, 20), None),
+        (Rect::new(1200, 680, 60, 24), Some(send())),
+    ]
+}
+
+/// Grid open, `;` pressed and answered with `buttons()`.
+fn hinted() -> T {
+    let mut t = grid();
+    t.tap(";");
+    assert!(t.ctl.grid.hint_mode);
+    let id = *t.io.hint_asks.last().expect("asked for the buttons");
+    t.ctl.on_hints(id, buttons(), true);
+    t
+}
+
+fn labels(t: &T) -> Vec<String> {
+    t.ctl.grid.hints.iter().map(|h| h.label.clone()).collect()
+}
+
+#[test]
+fn hints_label_the_buttons_and_a_label_goes_to_its_centre() {
+    let mut t = hinted();
+    assert_eq!(labels(&t), vec!["a", "b", "c", "d"]);
+    t.tap("d");
+    assert_eq!(t.io.pos, (1230, 692));
+    assert_eq!(t.ctl.grid.hint_sel, Some(3));
+    t.tap("space");
+    assert!(t.io.calls.contains(&Call::Click(Button::Left)));
+    t.wait(t.cfg.multi_click_ms + 80);
+    assert_eq!(t.mode(), Mode::Idle);
+}
+
+#[test]
+fn a_hint_clicked_twice_becomes_a_usual_target_with_the_shortest_label() {
+    let mut t = grid();
+    for _ in 0..2 {
+        t.tap(";");
+        let id = *t.io.hint_asks.last().unwrap();
+        // more buttons than letters, so labels are two keys unless usual
+        let mut many: Vec<_> = (0..40).map(|i| (Rect::new(10 + (i % 10) * 60, 100 + (i / 10) * 40, 30, 20), None)).collect();
+        many.push((Rect::new(1200, 680, 60, 24), Some(send())));
+        t.ctl.on_hints(id, many, true);
+        let send_label = t.ctl.grid.hints.iter().find(|h| h.elem == Some(send())).unwrap().label.clone();
+        for k in send_label.chars() {
+            t.tap(&k.to_string());
+        }
+        t.tap("space");
+        t.wait(t.cfg.multi_click_ms + 80);
+        t.tap("shift");
+    }
+    // a usual target now: ringed on the grid, and one key in hint mode
+    assert_eq!(t.ctl.grid.hot, vec![t.ctl.grid.cell_at((1230, 692)).unwrap()]);
+    t.tap(";");
+    let id = *t.io.hint_asks.last().unwrap();
+    t.ctl.on_hints(id, (0..40).map(|i| (Rect::new(10 + (i % 10) * 60, 100 + (i / 10) * 40, 30, 20), None)).chain([(Rect::new(1180, 600, 60, 24), Some(send()))]).collect(), true);
+    let h = t.ctl.grid.hints.iter().find(|h| h.elem == Some(send())).unwrap();
+    assert_eq!((h.label.as_str(), h.usual), ("a", true)); // found by name, though it moved
+}
+
+#[test]
+fn esc_takes_back_a_key_then_leaves_hints_and_letters_pick_cells_again() {
+    let mut t = grid();
+    t.tap(";");
+    let id = *t.io.hint_asks.last().unwrap();
+    let many: Vec<_> = (0..40).map(|i| (Rect::new(10 + (i % 10) * 60, 100 + (i / 10) * 40, 30, 20), None)).collect();
+    t.ctl.on_hints(id, many, true);
+    t.tap("a");
+    assert_eq!(t.ctl.grid.hint_typed, "a");
+    t.tap("esc");
+    assert!(t.ctl.grid.hint_mode && t.ctl.grid.hint_typed.is_empty());
+    t.tap("esc");
+    assert!(!t.ctl.grid.hint_mode);
+    assert_eq!(t.mode(), Mode::Grid);
+    t.typ(&["b", "c"]);
+    assert_eq!(t.io.pos, t.ctl.grid.cell_center(1, 2));
+}
+
+#[test]
+fn keys_no_label_goes_on_with_are_ignored() {
+    let mut t = hinted();
+    t.tap("z");
+    assert_eq!((t.ctl.grid.hint_typed.as_str(), t.ctl.grid.hint_sel), ("", None));
+    assert_eq!(t.io.pos, (10, 10));
+}
+
+#[test]
+fn a_late_answer_after_leaving_hints_is_dropped() {
+    let mut t = grid();
+    t.tap(";");
+    let id = *t.io.hint_asks.last().unwrap();
+    t.tap(";"); // back to the cells
+    t.ctl.on_hints(id, buttons(), true);
+    assert!(!t.ctl.grid.hint_mode && t.ctl.grid.hints.is_empty());
+}
+
+#[test]
+fn no_buttons_or_no_accessibility_says_so_and_stays_on_the_cells() {
+    let mut t = grid();
+    t.tap(";");
+    let id = *t.io.hint_asks.last().unwrap();
+    t.ctl.on_hints(id, vec![], true);
+    assert!(!t.ctl.grid.hint_mode);
+    assert!(t.ctl.ui.toasts.iter().any(|x| x.text.contains("no buttons")));
+    let mut t = grid();
+    t.io.no_hints = true;
+    t.tap(";");
+    assert!(!t.ctl.grid.hint_mode);
+    assert!(t.ctl.ui.toasts.iter().any(|x| x.text.contains("Linux only")));
+}
+
+#[test]
+fn a_drag_can_drop_on_a_hint() {
+    let mut t = grid();
+    t.typ(&["b", "c"]);
+    let from = t.io.pos;
+    t.press("alt");
+    t.tap("space");
+    t.release("alt");
+    assert!(t.ctl.dragging);
+    t.tap(";");
+    let id = *t.io.hint_asks.last().unwrap();
+    t.ctl.on_hints(id, buttons(), true);
+    t.tap("c");
+    t.wait(1000);
+    t.tap("space");
+    t.wait(1000);
+    assert!(!t.ctl.dragging);
+    assert_eq!(t.io.pos, (215, 20));
+    assert_ne!(from, t.io.pos);
+    assert_eq!(t.count(|c| *c == Call::Up(Button::Left)), 1);
 }

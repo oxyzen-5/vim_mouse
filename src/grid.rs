@@ -2,6 +2,7 @@
 //! Drawing lives in `render.rs`; this file only knows positions.
 
 use crate::config::Config;
+use crate::hints::Hint;
 use crate::platform::{Point, Rect};
 
 /// A rectangle in float coordinates (global).
@@ -59,6 +60,13 @@ pub struct Grid {
     /// For each of `hot`: the clickable element there, once the accessibility tree
     /// has named one small enough to land on its centre; outlined on the grid.
     pub hot_el: Vec<Option<Rect>>,
+    /// Hint mode: labels on the window's clickable elements instead of the cells.
+    pub hint_mode: bool,
+    /// Its labels (empty while they are being found), the keys typed of one, and the
+    /// one picked (the pointer is on it).
+    pub hints: Vec<Hint>,
+    pub hint_typed: String,
+    pub hint_sel: Option<usize>,
     /// Bumped on every change, so the renderer knows when to redraw.
     pub version: u64,
 }
@@ -82,6 +90,10 @@ impl Grid {
             hot: Vec::new(),
             hot_at: Vec::new(),
             hot_el: Vec::new(),
+            hint_mode: false,
+            hints: Vec::new(),
+            hint_typed: String::new(),
+            hint_sel: None,
             version: 0,
         }
     }
@@ -130,6 +142,48 @@ impl Grid {
         }
     }
 
+    /// Turn hint mode on (no labels yet) or off.
+    pub fn set_hint_mode(&mut self, on: bool) {
+        self.hint_mode = on;
+        self.hints.clear();
+        self.hint_typed.clear();
+        self.hint_sel = None;
+        self.changed();
+    }
+
+    pub fn set_hints(&mut self, hints: Vec<Hint>) {
+        self.hints = hints;
+        self.hint_typed.clear();
+        self.hint_sel = None;
+        self.changed();
+    }
+
+    /// Type one key of a label. Returns the picked hint once a whole label is typed;
+    /// a key no label goes on with is ignored.
+    pub fn type_hint(&mut self, k: char) -> Option<&Hint> {
+        let mut typed = self.hint_typed.clone();
+        typed.push(k);
+        if !self.hints.iter().any(|h| h.label.starts_with(&typed)) {
+            return None;
+        }
+        self.changed();
+        if let Some(i) = self.hints.iter().position(|h| h.label == typed) {
+            self.hint_typed.clear();
+            self.hint_sel = Some(i);
+            return self.hints.get(i);
+        }
+        self.hint_typed = typed;
+        self.hint_sel = None;
+        None
+    }
+
+    /// Backspace in hint mode: take back a typed key. False: nothing was typed.
+    pub fn untype_hint(&mut self) -> bool {
+        let took = self.hint_typed.pop().is_some() || self.hint_sel.take().is_some();
+        self.changed();
+        took
+    }
+
     /// The cell holding global point `p` on this screen, if it is on it.
     pub fn cell_at(&self, (px, py): Point) -> Option<(usize, usize)> {
         let s = self.screen;
@@ -163,6 +217,7 @@ impl Grid {
         self.hot.clear();
         self.hot_at.clear();
         self.hot_el.clear();
+        self.set_hint_mode(false);
         self.visible = true;
         self.reset();
     }

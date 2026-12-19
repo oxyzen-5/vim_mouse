@@ -33,6 +33,7 @@ mod config;
 mod controller;
 mod demo;
 mod grid;
+mod hints;
 mod hot;
 mod keys;
 mod platform;

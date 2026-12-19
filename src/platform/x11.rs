@@ -429,6 +429,16 @@ impl Io for X11 {
             s.ask(Job::Identify { id, pid, win, point });
         }
     }
+
+    fn hints(&mut self, id: u64) -> bool {
+        match (&self.snapper, self.last_focus.get()) {
+            (Some(s), Some((pid, win))) => {
+                s.ask(Job::Hints { id, pid, win });
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 impl X11 {

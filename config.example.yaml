@@ -25,6 +25,7 @@ grid:
   history_size: 5
   hot_spots: 5
   snap: true
+  hints: ';'
 free:
   left: h
   down: j

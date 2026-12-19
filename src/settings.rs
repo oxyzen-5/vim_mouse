@@ -203,7 +203,7 @@ fn clashes(cfg: &Config) -> Vec<String> {
     let f = &cfg.free;
     let help = ("key help", cfg.hotkeys.help.clone());
     let mut grid_keys: Vec<(&str, String)> =
-        vec![("click", g.click.clone()), ("undo", g.undo.clone()), ("cancel", g.cancel.clone()), ("repeat", g.repeat.clone()), ("history", g.history.clone()), help.clone()];
+        vec![("click", g.click.clone()), ("undo", g.undo.clone()), ("cancel", g.cancel.clone()), ("repeat", g.repeat.clone()), ("history", g.history.clone()), ("hints", g.hints.clone()), help.clone()];
     grid_keys.extend(g.subgrid_keys.chars().map(|c| ("3x3 key", c.to_string())));
     let n = g.rows.max(g.cols);
     grid_keys.extend(g.keys.chars().take(n).map(|c| ("grid letter", c.to_string())));
@@ -359,6 +359,7 @@ fn grid(ui: &mut egui::Ui, cfg: &mut Config) {
     label(ui, "Usual targets", "How many of your most-picked cells (for the focused app) the grid rings; 0 = off");
     ui.add(egui::Slider::new(&mut g.hot_spots, 0..=9));
     ui.end_row();
+    key(ui, "Hints", "Before a pick: label every button of the window (Linux); type a label to go there", &mut g.hints);
     check(ui, "Snap to buttons", "Linux: a ring lands on the centre of the button or link under it (accessibility tree)", &mut g.snap);
     key(ui, "Cancel", "Close and put the pointer back", &mut g.cancel);
 

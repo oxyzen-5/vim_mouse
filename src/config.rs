@@ -67,6 +67,9 @@ pub struct Grid {
     /// Linux: land a ring on the centre of the button, link or tab the accessibility
     /// tree (AT-SPI) finds under it.
     pub snap: bool,
+    /// Before a pick: label every clickable element of the focused window (Linux,
+    /// accessibility tree); type a label to go there. Empty = off.
+    pub hints: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -177,6 +180,7 @@ impl Default for Grid {
             history_size: 5,
             hot_spots: 5,
             snap: true,
+            hints: s(";"),
         }
     }
 }

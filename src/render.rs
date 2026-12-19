@@ -363,6 +363,10 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
     let (ox, oy) = (g.screen.x as f32, g.screen.y as f32);
     let (cw, ch) = (w / g.cols as f32, h / g.rows as f32);
     cv.fill_all(t.tint);
+    if g.hint_mode {
+        draw_hints(&mut cv, g, t, cursor);
+        return cv.pm;
+    }
 
     let mut pb = PathBuilder::new();
     for c in 1..g.cols {
@@ -528,6 +532,52 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
     }
     draw_marks(&mut cv, g, t, px);
     cv.pm
+}
+
+/// Hint mode: a label on each clickable element instead of the cells. Your usual
+/// targets' labels are in the grid colour; once keys are typed only the labels that
+/// go on with them stay, the typed part dimmed; the picked element is outlined.
+fn draw_hints(cv: &mut Canvas, g: &Grid, t: &Theme, cursor: Point) {
+    let (ox, oy) = (g.screen.x as f32, g.screen.y as f32);
+    let px = (13.0 * t.label_scale as f32).floor();
+    if let Some(h) = g.hint_sel.and_then(|i| g.hints.get(i)) {
+        let r = h.rect;
+        let outline = rounded_rect(r.x as f32 - ox - 1.0, r.y as f32 - oy - 1.0, r.w as f32 + 2.0, r.h as f32 + 2.0, 4.0);
+        cv.stroke(outline.clone(), Rgba(0, 0, 0, 160), 4.0);
+        cv.stroke(outline, t.accent, 2.0);
+    }
+    for (i, h) in g.hints.iter().enumerate() {
+        if !h.label.starts_with(&g.hint_typed) || g.hint_sel.is_some_and(|s| s != i) && !g.hint_typed.is_empty() {
+            continue;
+        }
+        let label = h.label.to_uppercase();
+        GRID_TEXT.with(|text| {
+            let tw = text.width(&label, px);
+            let (bw, bh) = (tw + 8.0, px + 6.0);
+            // on the element's top left corner, kept on the screen
+            let bx = (h.rect.x as f32 - ox - 2.0).clamp(0.0, (g.screen.w as f32 - bw).max(0.0));
+            let by = (h.rect.y as f32 - oy - 2.0).clamp(0.0, (g.screen.h as f32 - bh).max(0.0));
+            let picked = g.hint_sel == Some(i);
+            let (bg, ink) = if h.usual || picked { (t.accent, Rgba(0, 0, 0, 255)) } else { (Rgba(20, 20, 24, 235), WHITE) };
+            cv.fill(rounded_rect(bx, by, bw, bh, 4.0), bg);
+            cv.stroke(rounded_rect(bx, by, bw, bh, 4.0), Rgba(0, 0, 0, 180), 1.0);
+            let (lx, ly) = text.centred(&label, px, bx + bw / 2.0, by + bh / 2.0);
+            let n = g.hint_typed.len();
+            if n == 0 {
+                cv.text(text, &label, px, lx, ly, ink);
+            } else {
+                // the typed keys faint, the ones still to type solid
+                let (done, rest) = label.split_at(n);
+                cv.text(text, done, px, lx, ly, ink.alpha(110.0));
+                cv.text(text, rest, px, lx + text.width(done, px), ly, ink);
+            }
+        });
+    }
+    if let Some((ax, ay)) = g.drag_from {
+        let (ex, ey) = cursor;
+        cv.dashed(line(ax as f32 - ox, ay as f32 - oy, ex as f32 - ox, ey as f32 - oy), t.drag, 2.5);
+        cv.fill(PathBuilder::from_circle(ax as f32 - ox, ay as f32 - oy, 5.0), t.drag);
+    }
 }
 
 /// The history key's past actions: a numbered disc where each lands (the browsed one
@@ -720,6 +770,10 @@ pub fn help_sections(cfg: &Config) -> (Vec<Section>, String) {
         (format!("tap {}", up(&g.move_only)), "keep the pointer here, close".into()),
         (format!("tap {}", up(&g.next_monitor)), "next monitor".into()),
     ];
+    if !g.hints.trim().is_empty() {
+        let row = (up(&g.hints), "hints: label the window's buttons; type one to go there (Linux)".to_string());
+        grid.push(row);
+    }
     if !hk.grid_toggle.trim().is_empty() {
         grid.push((format!("tap {}", up(&hk.grid_toggle)), "close the grid, keep the pointer here".into()));
     }
@@ -872,6 +926,46 @@ mod tests {
         g.show_on(g.screen);
         g.set_hot_els(vec![((3, 5), (300, 100), Some(Rect::new(280, 90, 40, 20)))]);
         assert!(accent(&draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0), 280, 100));
+    }
+
+    #[test]
+    fn hint_mode_draws_labels_instead_of_cells() {
+        let (cfg, text) = (Config::default(), Text::new());
+        let theme = Theme::new(&cfg);
+        let mut g = grid(&cfg);
+        let px = |pm: &Pixmap, x: u32, y: u32| {
+            let c = pm.pixel(x, y).unwrap().demultiply();
+            (c.red(), c.green(), c.blue())
+        };
+        let hint = |x, label: &str, usual| crate::hints::Hint {
+            rect: Rect::new(x, 300, 40, 20),
+            elem: None,
+            label: label.into(),
+            usual,
+        };
+        g.set_hint_mode(true);
+        let empty = draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0);
+        g.set_hints(vec![hint(400, "a", true), hint(700, "bc", false)]);
+        let drawn = draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0);
+        let accent = (theme.accent.0, theme.accent.1, theme.accent.2);
+        let dark = |(r, g, b): (u8, u8, u8)| r < 30 && g < 30 && b < 30;
+        // a usual target's label is in the grid colour, the others dark; no cell letters
+        assert_eq!(px(&drawn, 400, 301), accent);
+        assert!(dark(px(&drawn, 700, 301)));
+        // no cell letters: an empty hint screen is just the dim
+        let mut plain = grid(&cfg);
+        plain.set_hint_mode(false);
+        assert_ne!(empty.data(), draw_grid(&plain, &theme, &text, 1.0, (0, 0), 0.0).data());
+        assert!(empty.pixels().iter().all(|p| *p == empty.pixels()[0]));
+        // typed "b": only labels going on with it stay
+        g.type_hint('b');
+        let typed = draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0);
+        assert_ne!(px(&typed, 400, 301), accent);
+        assert!(dark(px(&typed, 700, 301)));
+        // picked: outlined in the grid colour
+        g.type_hint('c');
+        let picked = draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0);
+        assert_eq!(px(&picked, 735, 299), accent);
     }
 
     #[test]

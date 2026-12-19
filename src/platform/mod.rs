@@ -60,6 +60,7 @@ pub struct Elem {
 
 /// What the accessibility tree says about one usual target.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // only Linux has the tree so far
 pub enum Found {
     /// No answer (the app exposes nothing there, or the search ran out of time).
     Unknown,
@@ -78,6 +79,7 @@ pub enum Button {
 
 /// Something the platform wants the app to know.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // the accessibility answers: Linux only
 pub enum Event {
     /// A key went down or up anywhere on the desktop.
     /// `id`: the key id (see `keys.rs`), already taking Shift into account for
@@ -104,6 +106,9 @@ pub enum Event {
     Snapped { id: u64, found: Vec<Found> },
     /// The answer to `Io::identify` number `id`: the clickable element at `point`.
     Identified { id: u64, point: Point, elem: Option<Elem> },
+    /// The answer to `Io::hints` number `id`: the clickable elements showing in the
+    /// focused window. `complete`: all of its tree was read (else the first part).
+    Hints { id: u64, targets: Vec<(Rect, Option<Elem>)>, complete: bool },
 }
 
 /// Pointer, monitors and keyboard grab: everything the controller touches.
@@ -138,6 +143,12 @@ pub trait Io {
     /// Ask, in the background, which clickable element is at `point` in that app;
     /// the answer comes as `Event::Identified`.
     fn identify(&mut self, _id: u64, _point: Point) {}
+    /// Ask, in the background, for every clickable element showing in that app's
+    /// focused window; the answer comes as `Event::Hints`. False where the platform
+    /// can't tell, so nothing will come.
+    fn hints(&mut self, _id: u64) -> bool {
+        false
+    }
 }
 
 /// An overlay window: borderless, transparent, always on top, never focused,

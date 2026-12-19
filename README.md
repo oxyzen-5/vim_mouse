@@ -80,6 +80,7 @@ All keys pass through to your apps until you tap a hotkey on its own
 | Grid, before a pick | digits, then `.` | Repeat it that many times (`3 .`), apart enough not to merge into a double click |
 | Grid, before a pick | `,` | Pick the action before the last (marked `2` on the grid); `.` runs it |
 | Grid, before a pick | `,` `,` … | Show the last 5 actions, numbered on the grid and listed at the top; a digit runs one, `,` steps further back, `.` runs the highlighted one, Esc closes. Digits first still set a count (`3 , .`). An action you run again becomes the last one |
+| Grid, before a pick | `;` | Hints (Linux): label every button, link and tab in the window; type a label to put the pointer on it, then Space / Shift + Space / Alt + Space as usual. Your usual targets get one-key labels. Esc takes back a key, then returns to the cells |
 | Grid | tap Alt | Keep the pointer here and close |
 | Grid | tap Shift | Next monitor |
 | Grid | Esc | Close and put the pointer back |
@@ -121,6 +122,12 @@ All keys pass through to your apps until you tap a hotkey on its own
   window, or where the app is unknown (Windows and macOS for now), count for the whole
   desktop. They are saved in `hotspots.yaml` next to the config and never leave the
   machine; delete the file to start over.
+- **Hints** (`;`, `grid.hints`; Linux): the cells give way to a label on each clickable
+  element in the focused window, found through the accessibility tree in tens of
+  milliseconds. Your usual targets get one-key labels in the grid colour; the rest get two
+  keys, in reading order, so a window labels the same way each time. Labels are
+  prefix-free: the last key of one moves the pointer to the element's centre and outlines
+  it. A hint you click teaches its usual target too. Works while dragging, to pick the drop.
 - **Pointer glide**: grid jumps ease to the target in about 80 ms so the eye can follow
   (`theme.animate_ms`, 0 = jump). A click always waits for the pointer to arrive.
 - **Drags**: a dashed line runs from where the drag started to the drop point.
@@ -137,7 +144,7 @@ All keys pass through to your apps until you tap a hotkey on its own
 
 ## Known limits
 
-- **Snapping needs apps that expose their accessibility tree.** GTK and Qt apps do.
+- **Snapping and hints need apps that expose their accessibility tree.** GTK and Qt apps do.
   Chrome, Chromium and Electron apps (VS Code, Slack) show only their window until
   accessibility is on for them: start them with `--force-renderer-accessibility`, or turn
   on the desktop's screen reader setting. Elsewhere rings land on your usual point.
@@ -225,6 +232,7 @@ CARGO_TARGET_DIR=target-mac cargo check --target x86_64-apple-darwin
 | `src/settings.rs` | Settings window (egui) |
 | `src/demo.rs` | Demo lessons (egui) |
 | `src/state.rs` | `state.yaml`: demo shown, last version |
+| `src/hints.rs` | Hint mode's labels: one key for usual targets, prefix-free two keys for the rest |
 | `src/hot.rs` | `hotspots.yaml`: where you usually pick, per app, for the grid's rings |
 | `src/platform/` | One backend per OS: `x11.rs`, `windows.rs`, `macos.rs`; `atspi.rs`, the Linux accessibility lookups for snapping rings |
 | `config.example.yaml` | Every setting with its default |

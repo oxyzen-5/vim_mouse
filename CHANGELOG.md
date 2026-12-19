@@ -32,6 +32,13 @@
   it went, and the ring moves to that cell; if the walk read the whole tree and it is not
   there, its ring goes to the next usual target (3 spares are asked about). Picks on the
   same element merge however far it moved; another element in the same place is its own spot.
+- Linux: hint mode. Before a pick, `;` (`grid.hints`; also in the settings window and help
+  sheet) labels every clickable element showing in the focused window, found by an AT-SPI
+  walk (up to 3000 elements or 1.5 s; a button and its icon are one target). Usual targets
+  get one-key labels in the grid colour, the rest two keys in reading order; labels are
+  prefix-free. A label puts the pointer on the element's centre and outlines it; Space,
+  Shift + Space and Alt + Space act as usual, a clicked hint teaches its usual target, and a
+  drag can drop on a hint. Esc takes back a key, then returns to the cells.
 
 ## v1.2.0 - 2026-12-19
 
