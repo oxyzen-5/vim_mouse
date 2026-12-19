@@ -199,3 +199,9 @@ CARGO_TARGET_DIR=target-mac cargo check --target x86_64-apple-darwin
 | `config.example.yaml` | Every setting with its default |
 | `CHANGELOG.md` | What changed in each version |
 | `assets/` | DejaVu Sans Bold for the HUD, toasts and help sheet (Bitstream Vera licence); Liberation Serif, a free font with the metrics of Times New Roman, for the grid letters and 3x3 digits (SIL OFL); `icon.png`, the tray icon at 256 px for this README (drawn by `src/platform/icon.rs`) |
+
+## License
+
+MIT, see [LICENSE](LICENSE). The bundled fonts keep their own licences: DejaVu Sans
+(Bitstream Vera licence, `assets/DejaVuSans-LICENSE.txt`) and Liberation Serif (SIL Open
+Font License 1.1, `assets/LiberationSerif-LICENSE.txt`).

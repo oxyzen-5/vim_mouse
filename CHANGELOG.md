@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## v1.2.0 - 2026-12-19
 
+- MIT licence (`LICENSE`).
 - The 3x3 panel is lighter: it no longer darkens the screen under it, its lines are fainter
   and its digits see-through (the picked digit stays solid). The blank cells around it are
   fully transparent, in a rounded box, and the letters on the ring of cells around that
