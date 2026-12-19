@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.0 - 2026-12-19
 
 - Free mode: hold `w` together with `a` to go slower still, at half of `a`'s speed
   (`free.slower`, `free.slower_factor: 0.5`; also in the settings window and help sheet).
