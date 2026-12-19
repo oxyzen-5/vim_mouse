@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.4.0 - 2026-12-19
 
 - Hints: on GNOME the top bar's buttons and tray icons get labels as well as the focused
   window's buttons, and hint mode works with no window focused. Pick a tray icon to open
