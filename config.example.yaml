@@ -54,6 +54,7 @@ theme:
   warn: '#e04848'
   dim: 0.3
   label_size: 1.0
+  label_outline: 3.0
   animate_ms: 80
   hud: true
   ripples: true
