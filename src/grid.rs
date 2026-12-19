@@ -19,6 +19,16 @@ impl FRect {
     }
 }
 
+/// A past action drawn on the grid while the history is open: its number, where it
+/// lands, and for a drag where it drops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub label: String,
+    pub at: Point,
+    pub to: Option<Point>,
+    pub selected: bool,
+}
+
 /// Stop zooming once the next level's boxes would be closer than this.
 pub const MIN_SUB_STEP: f64 = 3.0;
 
@@ -39,6 +49,16 @@ pub struct Grid {
     pub subs: Vec<usize>,
     /// Global point a grid drag started at, drawn as a line.
     pub drag_from: Option<Point>,
+    /// Numbered past actions, while the history key is browsing them.
+    pub marks: Vec<Mark>,
+    /// Your usual targets on this screen, most picked first: ringed and numbered.
+    pub hot: Vec<(usize, usize)>,
+    /// For each of `hot`: the exact point you usually pick in that cell, where its
+    /// two keys land instead of the cell's centre.
+    pub hot_at: Vec<Point>,
+    /// For each of `hot`: the clickable element there, once the accessibility tree
+    /// has named one small enough to land on its centre; outlined on the grid.
+    pub hot_el: Vec<Option<Rect>>,
     /// Bumped on every change, so the renderer knows when to redraw.
     pub version: u64,
 }
@@ -58,6 +78,10 @@ impl Grid {
             cell: None,
             subs: Vec::new(),
             drag_from: None,
+            marks: Vec::new(),
+            hot: Vec::new(),
+            hot_at: Vec::new(),
+            hot_el: Vec::new(),
             version: 0,
         }
     }
@@ -67,6 +91,66 @@ impl Grid {
     }
 
     // -- selection state ---------------------------------------------------
+    pub fn set_marks(&mut self, marks: Vec<Mark>) {
+        if self.marks != marks {
+            self.marks = marks;
+            self.changed();
+        }
+    }
+
+    /// Usual targets, most picked first: each cell and the exact point picked in it.
+    pub fn set_hot(&mut self, hot: Vec<((usize, usize), Point)>) {
+        let (cells, at): (Vec<_>, Vec<_>) = hot.into_iter().unzip();
+        if self.hot != cells || self.hot_at != at {
+            self.hot_el = vec![None; cells.len()];
+            self.hot = cells;
+            self.hot_at = at;
+            self.changed();
+        }
+    }
+
+    /// Usual targets as the accessibility tree placed them: cell, landing point, and
+    /// the element outlined there, if any.
+    pub fn set_hot_els(&mut self, rings: Vec<((usize, usize), Point, Option<Rect>)>) {
+        let cells: Vec<_> = rings.iter().map(|r| r.0).collect();
+        let at: Vec<_> = rings.iter().map(|r| r.1).collect();
+        let els: Vec<_> = rings.iter().map(|r| r.2).collect();
+        if self.hot != cells || self.hot_at != at || self.hot_el != els {
+            (self.hot, self.hot_at, self.hot_el) = (cells, at, els);
+            self.changed();
+        }
+    }
+
+    /// Where a cell's two keys put the pointer: your usual point in a ringed cell,
+    /// else its centre.
+    pub fn landing(&self, r: usize, c: usize) -> Point {
+        match self.hot.iter().position(|&h| h == (r, c)) {
+            Some(i) => self.hot_at.get(i).copied().unwrap_or_else(|| self.cell_center(r, c)),
+            None => self.cell_center(r, c),
+        }
+    }
+
+    /// The cell holding global point `p` on this screen, if it is on it.
+    pub fn cell_at(&self, (px, py): Point) -> Option<(usize, usize)> {
+        let s = self.screen;
+        if !s.contains((px, py)) || s.w <= 0 || s.h <= 0 {
+            return None;
+        }
+        let c = ((px - s.x) as i64 * self.cols as i64 / s.w as i64) as usize;
+        let r = ((py - s.y) as i64 * self.rows as i64 / s.h as i64) as usize;
+        Some((r.min(self.rows - 1), c.min(self.cols - 1)))
+    }
+
+    /// The keys that pick a cell and its 3x3 boxes, e.g. "BC5".
+    pub fn label(&self, (r, c): (usize, usize), subs: &[usize]) -> String {
+        let key = |i: usize| self.keys.get(i).map_or('?', |k| k.to_ascii_uppercase());
+        let mut s = format!("{}{}", key(r), key(c));
+        for &i in subs {
+            s += self.sub_keys.get(i).map_or("?", |k| k.as_str());
+        }
+        s
+    }
+
     pub fn reset(&mut self) {
         self.prefix = None;
         self.cell = None;
@@ -76,12 +160,18 @@ impl Grid {
 
     pub fn show_on(&mut self, screen: Rect) {
         self.screen = screen;
+        self.hot.clear();
+        self.hot_at.clear();
+        self.hot_el.clear();
         self.visible = true;
         self.reset();
     }
 
     pub fn hide(&mut self) {
         self.visible = false;
+        self.marks.clear();
+        // the usual targets stay: a click hides the grid before its action is learnt,
+        // and it must be learnt where it landed; the next show_on sets them again
         self.changed();
     }
 
@@ -110,7 +200,7 @@ impl Grid {
                 self.cell = Some((row, idx));
                 self.prefix = None;
                 self.changed();
-                Some(self.cell_center(row, idx))
+                Some(self.landing(row, idx))
             }
         }
     }
@@ -204,7 +294,7 @@ impl Grid {
     pub fn target(&self) -> Option<Point> {
         let (r, c) = self.cell?;
         if self.subs.is_empty() {
-            return Some(self.cell_center(r, c));
+            return Some(self.landing(r, c));
         }
         let (x, y) = self.sub_region(self.subs.len()).center();
         Some((x as i32, y as i32))
@@ -256,6 +346,24 @@ mod tests {
         }
         g.select_sub(0);
         assert_eq!(g.subs, vec![4, 4, 0]);
+    }
+
+    #[test]
+    fn a_ringed_cell_lands_on_its_usual_point_and_digits_refine_as_usual() {
+        let mut g = grid();
+        let usual = (g.cell_center(1, 2).0 + 15, g.cell_center(1, 2).1 - 6);
+        g.set_hot(vec![((1, 2), usual)]);
+        g.type_key('b');
+        assert_eq!(g.type_key('c'), Some(usual));
+        // the 3x3 stays around the cell, so a refined pick lands where it always did
+        let five = g.sub_center(4);
+        assert_eq!(g.select_sub(4), Some(five));
+        assert_eq!(g.undo(), Some(usual));
+        // other cells still land on their centre
+        g.type_key('b');
+        assert_eq!(g.type_key('d'), Some(g.cell_center(1, 3)));
+        g.show_on(g.screen);
+        assert_eq!(g.landing(1, 2), g.cell_center(1, 2));
     }
 
     #[test]

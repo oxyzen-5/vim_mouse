@@ -12,6 +12,7 @@
 //!   pixmap that becomes the window background: the server repaints it itself.
 //! - Tray: a StatusNotifierItem over D-Bus (ksni).
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +24,7 @@ use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    ChangeWindowAttributesAux, ClipOrdering, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _,
+    AtomEnum, ChangeWindowAttributesAux, ClipOrdering, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _,
     CreateGCAux, CreateWindowAux, EventMask, GrabMode, GrabStatus, ImageFormat, StackMode, Window,
     WindowClass,
 };
@@ -33,7 +34,8 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
-use super::{Button, Event, Io, Platform, Point, Rect, Surface};
+use super::atspi::{Job, Snapper};
+use super::{Button, Elem, Event, Io, Platform, Point, Rect, Surface};
 use crate::config::Config;
 
 type Conn = Arc<RustConnection>;
@@ -188,6 +190,10 @@ pub struct X11 {
     grabbed: Arc<AtomicBool>,
     tray: Option<ksni::blocking::Handle<Tray>>,
     tray_fetched: Arc<AtomicBool>,
+    /// AT-SPI lookups for the usual targets.
+    snapper: Option<Snapper>,
+    /// The process and window `focus` found last, for `snap`.
+    last_focus: Cell<Option<(u32, Rect)>>,
 }
 
 pub fn open(_cfg: &Config) -> Result<Box<dyn Platform>, String> {
@@ -248,6 +254,7 @@ pub fn open(_cfg: &Config) -> Result<Box<dyn Platform>, String> {
     conn.flush().map_err(|e| e.to_string())?;
 
     let tray_fetched = Arc::new(AtomicBool::new(false));
+    let snapper = Snapper::spawn(tx.clone());
     let tray = spawn_tray(tx, tray_fetched.clone());
     Ok(Box::new(X11 {
         conn,
@@ -259,6 +266,8 @@ pub fn open(_cfg: &Config) -> Result<Box<dyn Platform>, String> {
         grabbed,
         tray,
         tray_fetched,
+        snapper,
+        last_focus: Cell::new(None),
     }))
 }
 
@@ -353,6 +362,72 @@ impl Io for X11 {
         let _ = self.conn.flush();
         self.grabbed.store(false, Ordering::SeqCst);
         true
+    }
+
+    /// The focused app window, named by its `WM_CLASS` class, with its rectangle in
+    /// root coordinates (without the frame): `_NET_ACTIVE_WINDOW`, which EWMH window
+    /// managers set, else the X input focus and the windows above it (GNOME leaves
+    /// the active window at 0 at times).
+    fn focus(&self) -> Option<(String, Rect)> {
+        self.last_focus.set(None);
+        let c = &self.conn;
+        let active = c
+            .intern_atom(true, b"_NET_ACTIVE_WINDOW")
+            .ok()
+            .and_then(|r| r.reply().ok())
+            .map(|r| r.atom)
+            .filter(|&a| a != NONE)
+            .and_then(|a| c.get_property(false, self.root, a, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok())
+            .and_then(|r| r.value32()?.next())
+            .filter(|&w| w != NONE);
+        let mut win = match active {
+            Some(w) => w,
+            None => c.get_input_focus().ok()?.reply().ok()?.focus,
+        };
+        let mut name = None;
+        for _ in 0..8 {
+            if win == NONE || win == self.root || win == 1 {
+                return None; // PointerRoot or the desktop itself: no app
+            }
+            let r = c.get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256).ok()?.reply().ok()?;
+            // "instance\0Class\0": the class names the app across its windows
+            let mut parts = r.value.split(|&b| b == 0).filter(|s| !s.is_empty());
+            let (instance, class) = (parts.next(), parts.next());
+            if let Some(n) = class.or(instance) {
+                name = Some(String::from_utf8_lossy(n).to_lowercase());
+                break;
+            }
+            win = c.query_tree(win).ok()?.reply().ok()?.parent;
+        }
+        let name = name?;
+        let g = c.get_geometry(win).ok()?.reply().ok()?;
+        let at = c.translate_coordinates(win, self.root, 0, 0).ok()?.reply().ok()?;
+        let rect = Rect::new(at.dst_x as i32, at.dst_y as i32, g.width as i32, g.height as i32);
+        if rect.w <= 0 || rect.h <= 0 {
+            return None;
+        }
+        let pid = c
+            .intern_atom(true, b"_NET_WM_PID")
+            .ok()
+            .and_then(|r| r.reply().ok())
+            .map(|r| r.atom)
+            .filter(|&a| a != NONE)
+            .and_then(|a| c.get_property(false, win, a, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok())
+            .and_then(|r| r.value32()?.next());
+        self.last_focus.set(pid.map(|p| (p, rect)));
+        Some((name, rect))
+    }
+
+    fn snap(&mut self, id: u64, targets: Vec<(Point, Option<Elem>)>) {
+        if let (Some(s), Some((pid, win))) = (&self.snapper, self.last_focus.get()) {
+            s.ask(Job::Snap { id, pid, win, targets });
+        }
+    }
+
+    fn identify(&mut self, id: u64, point: Point) {
+        if let (Some(s), Some((pid, win))) = (&self.snapper, self.last_focus.get()) {
+            s.ask(Job::Identify { id, pid, win, point });
+        }
     }
 }
 

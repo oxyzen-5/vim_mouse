@@ -3537,9 +3537,11 @@ dependencies = [
  "serde",
  "serde_norway",
  "tiny-skia",
+ "tokio",
  "tray-icon",
  "windows-sys 0.59.0",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]

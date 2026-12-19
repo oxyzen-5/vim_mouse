@@ -21,6 +21,10 @@ grid:
   undo: backspace
   cancel: esc
   repeat: .
+  history: ','
+  history_size: 5
+  hot_spots: 5
+  snap: true
 free:
   left: h
   down: j
@@ -31,6 +35,7 @@ free:
   - d
   - f
   slow: a
+  slower: w
   click_left: space
   click_right: r
   click_middle: e
@@ -42,6 +47,7 @@ free:
   base_speed: 900
   boost_factor: 1.5
   slow_factor: 0.25
+  slower_factor: 0.5
   easing: 0.2
   scroll_speed: 12
   auto_off_s: 0

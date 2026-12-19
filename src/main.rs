@@ -15,9 +15,11 @@
 //!           Backspace undo last key (one zoom level), tap Alt keep pointer
 //!           here and close, tap Shift next monitor, tap Ctrl switch to free
 //!           mode, Esc close and put the pointer back.
+//!           Before a pick: . repeat the last action (3 . = three times),
+//!           , the action before it, , , all of the last 5 numbered (digit runs one).
 //!
 //! Free      hold h j k l to move (eased, continuous)
-//!           hold s / d / f to go faster (they stack), hold a to go slower
+//!           hold s / d / f to go faster (they stack), hold a to go slower (a + w: slower still)
 //!           Space / r / e = left / right / middle button (hold to drag)
 //!           m , . /  scroll up, down, left, right
 //!           Esc or tap Ctrl -> idle, tap Shift -> grid
@@ -31,6 +33,7 @@ mod config;
 mod controller;
 mod demo;
 mod grid;
+mod hot;
 mod keys;
 mod platform;
 mod reload;

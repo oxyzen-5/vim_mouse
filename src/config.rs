@@ -58,6 +58,15 @@ pub struct Grid {
     pub cancel: String,
     /// Before a pick: repeat the last grid action (digits first = a count).
     pub repeat: String,
+    /// Before a pick: step back to older grid actions (pressed again: all of them, numbered).
+    pub history: String,
+    /// How many past grid actions to keep (1 to 9; digits pick one).
+    pub history_size: usize,
+    /// How many of your usual targets (for the focused app) the grid rings; 0 = off.
+    pub hot_spots: usize,
+    /// Linux: land a ring on the centre of the button, link or tab the accessibility
+    /// tree (AT-SPI) finds under it.
+    pub snap: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -69,6 +78,8 @@ pub struct Free {
     pub right: String,
     pub boost: Vec<String>,
     pub slow: String,
+    /// Held together with `slow`: slower still (speed × slow_factor × slower_factor).
+    pub slower: String,
     pub click_left: String,
     pub click_right: String,
     pub click_middle: String,
@@ -82,6 +93,8 @@ pub struct Free {
     /// Each boost key held adds this x base speed.
     pub boost_factor: f64,
     pub slow_factor: f64,
+    /// Extra factor while `slower` is held with `slow`.
+    pub slower_factor: f64,
     /// 0.1 loose ... 1.0 instant.
     pub easing: f64,
     /// Notches per second.
@@ -160,6 +173,10 @@ impl Default for Grid {
             undo: s("backspace"),
             cancel: s("esc"),
             repeat: s("."),
+            history: s(","),
+            history_size: 5,
+            hot_spots: 5,
+            snap: true,
         }
     }
 }
@@ -173,6 +190,7 @@ impl Default for Free {
             right: s("l"),
             boost: vec![s("s"), s("d"), s("f")],
             slow: s("a"),
+            slower: s("w"),
             click_left: s("space"),
             click_right: s("r"),
             click_middle: s("e"),
@@ -184,6 +202,7 @@ impl Default for Free {
             base_speed: 900.0,
             boost_factor: 1.5,
             slow_factor: 0.25,
+            slower_factor: 0.5,
             easing: 0.2,
             scroll_speed: 12.0,
             auto_off_s: 0.0,
@@ -291,6 +310,14 @@ impl Config {
         }
         if g.subgrid_size < 9 {
             g.subgrid_size = d.subgrid_size;
+        }
+        if !(1..=9).contains(&g.history_size) {
+            eprintln!("vim_mouse: grid.history_size must be 1 to 9; using {}", g.history_size.clamp(1, 9));
+            g.history_size = g.history_size.clamp(1, 9);
+        }
+        if g.hot_spots > 9 {
+            eprintln!("vim_mouse: grid.hot_spots must be 0 to 9; using 9");
+            g.hot_spots = 9;
         }
         if self.free.tick_ms == 0 {
             self.free.tick_ms = Free::default().tick_ms;

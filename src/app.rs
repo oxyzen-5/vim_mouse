@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
 use crate::config::{self, Config};
+use crate::hot::{self, HotMap};
 use crate::controller::{Controller, Hud, Kind, Mode};
 use crate::platform::{self, Event, Platform, Rect, Surface};
 use crate::reload::{Change, Watcher};
@@ -22,6 +23,8 @@ const FRAME: Duration = Duration::from_millis(16);
 const PULSE_PERIOD: Duration = Duration::from_millis(1600);
 const PULSE_STEPS: u32 = 12;
 const PULSE_STEP: Duration = Duration::from_millis(1600 / (2 * 12));
+/// The usual targets are written to disk at most this often (and on the way out).
+const HOT_SAVE: Duration = Duration::from_secs(30);
 
 pub fn run(cfg: Config) -> Result<(), String> {
     let quit = Arc::new(AtomicBool::new(false));
@@ -31,6 +34,9 @@ pub fn run(cfg: Config) -> Result<(), String> {
     }
     let mut plat = platform::open(&cfg)?;
     let mut ctl = Controller::new(&cfg, Instant::now());
+    let hot_path = hot::hot_path();
+    ctl.hot = HotMap::load_from(&hot_path);
+    let mut hot_saved = Instant::now();
     let mut pres = Presenter::new(&cfg, plat.as_mut());
     ctl.ui.toast("vim_mouse ready · tap Left Shift: grid · tap Left Ctrl: free mode", Kind::Info, READY_TOAST_MS, Instant::now());
     let mut cfg = cfg;
@@ -65,6 +71,8 @@ pub fn run(cfg: Config) -> Result<(), String> {
                     break 'main;
                 }
                 Event::Quit => break 'main,
+                Event::Snapped { id, found } => ctl.on_snapped(id, &found),
+                Event::Identified { id, point, elem } => ctl.on_identified(id, point, elem),
             }
         }
         let now = Instant::now();
@@ -84,9 +92,13 @@ pub fn run(cfg: Config) -> Result<(), String> {
             cfg = pending.take().unwrap();
             let enabled = ctl.enabled;
             ctl.shutdown(plat.as_mut());
-            let last = ctl.last.take(); // the repeat key keeps working across a reload
+            // the repeat and history keys keep working across a reload
+            let history = std::mem::take(&mut ctl.history);
+            let hot = std::mem::take(&mut ctl.hot);
             ctl = Controller::new(&cfg, now);
-            ctl.last = last;
+            ctl.history = history;
+            ctl.hot = hot;
+            ctl.history.truncate(cfg.grid.history_size.max(1));
             ctl.set_enabled(enabled, plat.as_mut());
             pres.set_config(&cfg);
             eprintln!("vim_mouse: settings reloaded");
@@ -95,12 +107,19 @@ pub fn run(cfg: Config) -> Result<(), String> {
         if tray_next.is_some_and(|at| now >= at) {
             tray_next = tray_step(&mut tray_start, launched, now, plat.as_mut());
         }
+        if ctl.hot.dirty && ctl.mode == Mode::Idle && now.duration_since(hot_saved) >= HOT_SAVE {
+            save_hot(&mut ctl.hot, &hot_path);
+            hot_saved = now;
+        }
         ctl.poll(now, plat.as_mut());
         ctl.ui.expire(now, render::RIPPLE_MS);
         pres.update(&ctl, plat.as_mut(), now);
     }
     ctl.shutdown(plat.as_mut());
     pres.hide_all();
+    if ctl.hot.dirty {
+        save_hot(&mut ctl.hot, &hot_path);
+    }
     if restart {
         // let go of the keyboard, overlays and tray before the new copy takes them
         drop(pres);
@@ -186,6 +205,13 @@ fn first_launch(demo: &mut Option<std::process::Child>, ctl: &mut Controller) {
         if let Err(e) = st.save_to(&path) {
             eprintln!("vim_mouse: could not save {}: {e}", path.display());
         }
+    }
+}
+
+fn save_hot(h: &mut HotMap, path: &std::path::Path) {
+    if let Err(e) = h.save_to(path) {
+        eprintln!("vim_mouse: could not save {}: {e}", path.display());
+        h.dirty = false; // try again after the next pick, not every loop
     }
 }
 
@@ -358,6 +384,7 @@ impl Presenter {
         if let Some((text, kind)) = &ui.badge {
             items.push((text, *kind));
         }
+        items.extend(ui.panel.iter().map(|(t, k)| (t.as_str(), *k)));
         items.extend(ui.toasts.iter().map(|t| (t.text.as_str(), t.kind)));
         while self.toasts.len() < items.len() {
             self.toasts.push(plat.new_surface());

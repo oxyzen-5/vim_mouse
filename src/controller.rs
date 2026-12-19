@@ -8,9 +8,10 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
-use crate::grid::Grid;
+use crate::grid::{Grid, Mark};
+use crate::hot::HotMap;
 use crate::keys::{modifier_group, norm};
-use crate::platform::{Button, Io, Point};
+use crate::platform::{Button, Elem, Found, Io, Point, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -57,6 +58,8 @@ pub struct Ui {
     pub hud: Option<Hud>,
     pub ripples: Vec<Ripple>,
     pub help: bool,
+    /// Lines that stay until taken away, under the badge: the action history.
+    pub panel: Vec<(String, Kind)>,
     hud_on: bool,
     ripples_on: bool,
     /// Bumped on every change to toasts, badge, HUD or help.
@@ -71,6 +74,7 @@ impl Ui {
             hud: None,
             ripples: Vec::new(),
             help: false,
+            panel: Vec::new(),
             hud_on: cfg.theme.hud,
             ripples_on: cfg.theme.ripples,
             version: 0,
@@ -80,6 +84,13 @@ impl Ui {
     pub fn toast(&mut self, text: &str, kind: Kind, ms: u64, now: Instant) {
         self.toasts.push(Toast { text: text.into(), kind, until: now + Duration::from_millis(ms) });
         self.version += 1;
+    }
+
+    pub fn set_panel(&mut self, lines: Vec<(String, Kind)>) {
+        if self.panel != lines {
+            self.panel = lines;
+            self.version += 1;
+        }
     }
 
     pub fn badge(&mut self, b: Option<(String, Kind)>) {
@@ -158,7 +169,12 @@ pub enum ActionKind {
     MoveOnly,
 }
 
-/// The last finished grid action, for the repeat key. `pick` None = where the pointer was.
+/// Elements up to this many cells wide and tall are landed on at their centre.
+const SNAP_CELLS: f64 = 3.0;
+/// Usual targets asked about beyond those ringed, to take the place of gone ones.
+const SPARE_RINGS: usize = 3;
+
+/// A finished grid action, for the repeat and history keys. `pick` None = where the pointer was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Action {
     pub pick: Option<Pick>,
@@ -195,11 +211,13 @@ pub struct Controller {
     g_move_only: String,
     g_next_mon: String,
     g_repeat: String,
+    g_history: String,
     g_sub_keys: Vec<String>,
     tap_keys: HashSet<String>,
     f_dir: HashMap<String, (f64, f64)>,
     f_boost: HashSet<String>,
     f_slow: String,
+    f_slower: String,
     f_buttons: HashMap<String, Button>,
     f_scroll: HashMap<String, (i32, i32)>,
     f_exit: String,
@@ -213,8 +231,26 @@ pub struct Controller {
     post_deadline: Option<Instant>,
     motion: VecDeque<Step>,
     motion_deadline: Option<Instant>,
-    /// Last finished grid action, replayed by the repeat key.
-    pub last: Option<Action>,
+    /// Finished grid actions, newest first, at most `grid.history_size`; the repeat
+    /// key replays the first, the history key picks an older one.
+    pub history: VecDeque<Action>,
+    /// A click still waiting for more presses (double / triple click) before it is history.
+    pending_click: Option<Action>,
+    /// The history entry being browsed (0 = newest); `hist_panel`: all of them are shown.
+    pub hist_sel: Option<usize>,
+    pub hist_panel: bool,
+    /// Where you usually pick, per app; the app fills it from disk and saves it.
+    pub hot: HotMap,
+    /// The app that had the focus when the grid opened, and its window.
+    focus: Option<(String, Rect)>,
+    /// Number of the last accessibility question about the rings; older answers are stale.
+    snap_id: u64,
+    /// The usual targets asked about, best first, a few more than are ringed so one
+    /// whose element is gone makes room for the next: cell, point, element.
+    hot_cands: Vec<((usize, usize), Point, Option<Elem>)>,
+    /// Number of the last "what is at this point" question, and its latest answer.
+    ident_id: u64,
+    seen: Option<(Point, Option<Elem>)>,
     /// Digits typed before a pick: how many times the repeat key runs.
     pub count: u32,
     pub replaying: bool,
@@ -267,6 +303,7 @@ impl Controller {
             g_move_only: norm(&g.move_only),
             g_next_mon: norm(&g.next_monitor),
             g_repeat: norm(&g.repeat),
+            g_history: norm(&g.history),
             g_sub_keys: g.subgrid_keys.chars().map(|c| norm(&c.to_string())).collect(),
             tap_keys,
             f_dir: [
@@ -278,6 +315,7 @@ impl Controller {
             .into(),
             f_boost: f.boost.iter().map(|k| norm(k)).collect(),
             f_slow: norm(&f.slow),
+            f_slower: norm(&f.slower),
             f_buttons: [
                 (norm(&f.click_left), Button::Left),
                 (norm(&f.click_right), Button::Right),
@@ -300,7 +338,16 @@ impl Controller {
             post_deadline: None,
             motion: VecDeque::new(),
             motion_deadline: None,
-            last: None,
+            history: VecDeque::new(),
+            pending_click: None,
+            hist_sel: None,
+            hist_panel: false,
+            hot: HotMap::default(),
+            focus: None,
+            snap_id: 0,
+            hot_cands: Vec::new(),
+            ident_id: 0,
+            seen: None,
             count: 0,
             replaying: false,
             replay_button: false,
@@ -424,7 +471,7 @@ impl Controller {
                     self.next_monitor(io);
                 } else if kid == self.g_move_only && !self.dragging {
                     if let Some(pick) = self.current_pick() {
-                        self.last = Some(Action { pick: Some(pick), kind: ActionKind::MoveOnly });
+                        self.record(Action { pick: Some(pick), kind: ActionKind::MoveOnly });
                     }
                     self.end_grid(false, io);
                 } else if kid == self.hk_free && !self.dropping {
@@ -459,9 +506,100 @@ impl Controller {
         self.saved_pos = Some(here);
         let screens = io.monitors();
         self.screen_idx = screens.iter().position(|s| s.contains(here)).unwrap_or(0);
+        // asked before the overlay shows; it never takes the focus anyway
+        self.focus = io.focus();
         if let Some(s) = screens.get(self.screen_idx) {
             self.grid.show_on(*s);
+            self.show_hot(io);
         }
+    }
+
+    /// Ring your usual targets for the focused app on the grid's screen.
+    fn show_hot(&mut self, io: &mut dyn Io) {
+        self.snap_id += 1; // whatever was asked before is about another grid
+        let n = self.cfg.grid.hot_spots;
+        if n == 0 {
+            self.grid.set_hot(Vec::new());
+            return;
+        }
+        // per cell: the summed weight (its rank) and its heaviest spot (where it lands:
+        // two buttons in one cell land on the one you use more, not between them)
+        let mut cells: Vec<((usize, usize), f64, Point, f64, Option<Elem>)> = Vec::new();
+        for (p, w, el) in self.hot.spots(self.focus.as_ref()) {
+            let Some(cell) = self.grid.cell_at(p) else { continue };
+            match cells.iter_mut().find(|(c, ..)| *c == cell) {
+                Some((_, sum, at, best, e)) => {
+                    *sum += w;
+                    if w > *best {
+                        (*at, *best, *e) = (p, w, el);
+                    }
+                }
+                None => cells.push((cell, w, p, w, el)),
+            }
+        }
+        cells.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let snap = self.cfg.grid.snap;
+        let extra = if snap { SPARE_RINGS } else { 0 };
+        self.hot_cands = cells.into_iter().take(n + extra).map(|(c, _, at, _, el)| (c, at, el)).collect();
+        self.grid.set_hot(self.hot_cands.iter().take(n).map(|(c, at, _)| (*c, *at)).collect());
+        if snap && !self.hot_cands.is_empty() {
+            io.snap(self.snap_id, self.hot_cands.iter().map(|(_, at, el)| (*at, el.clone())).collect());
+        }
+    }
+
+    /// The accessibility tree's answer for the rings. A small element (a button, a
+    /// link, a tab) is outlined and its keys land on its centre; a remembered element
+    /// that moved takes its ring along to the cell it is in now; one that is not
+    /// showing loses its ring to the next usual target. Big elements (a text field, a
+    /// page) keep your own point. Too late once a cell is picked: the pointer is there.
+    pub fn on_snapped(&mut self, id: u64, found: &[Found]) {
+        if id != self.snap_id || !self.grid.visible || self.grid.cell.is_some() {
+            return;
+        }
+        let (cw, ch) = self.grid.cell_size();
+        let n = self.cfg.grid.hot_spots;
+        let mut rings: Vec<((usize, usize), Point, Option<Rect>)> = Vec::new();
+        for (i, &(cell, at, _)) in self.hot_cands.iter().enumerate() {
+            let ring = match found.get(i).unwrap_or(&Found::Unknown) {
+                Found::Unknown => Some((cell, at, None)),
+                Found::Gone => None,
+                Found::At(el) => {
+                    let el = *el;
+                    let centre = (el.x + el.w / 2, el.y + el.h / 2);
+                    let small = el.w as f64 <= cw * SNAP_CELLS && el.h as f64 <= ch * SNAP_CELLS;
+                    let stayed = el.contains(at);
+                    let at = if small || !stayed { centre } else { at };
+                    // the ring keeps its cell while the element still covers it
+                    let (r, c) = cell;
+                    let here = Rect::new(
+                        self.grid.screen.x + (c as f64 * cw) as i32,
+                        self.grid.screen.y + (r as f64 * ch) as i32,
+                        cw.ceil() as i32,
+                        ch.ceil() as i32,
+                    );
+                    let covers = el.x < here.right() && here.x < el.right() && el.y < here.bottom() && here.y < el.bottom();
+                    let cell = if covers { Some(cell) } else { self.grid.cell_at(centre) };
+                    cell.map(|cell| (cell, at, small.then_some(el)))
+                }
+            };
+            if let Some(ring) = ring.filter(|r| !rings.iter().any(|o| o.0 == r.0)) {
+                rings.push(ring);
+            }
+        }
+        rings.truncate(n);
+        self.grid.set_hot_els(rings);
+    }
+
+    /// The element at the point a grid pick landed on, for the spot it teaches.
+    pub fn on_identified(&mut self, id: u64, point: Point, elem: Option<Elem>) {
+        if id != self.ident_id {
+            return;
+        }
+        if let Some(e) = &elem {
+            // the pick may have been learnt already, before the answer came
+            self.hot.name(self.focus.as_ref(), point, e);
+        }
+        self.seen = Some((point, elem));
     }
 
     fn next_monitor(&mut self, io: &mut dyn Io) {
@@ -471,6 +609,7 @@ impl Controller {
         }
         self.screen_idx = (self.screen_idx + 1) % screens.len();
         self.grid.show_on(screens[self.screen_idx]);
+        self.show_hot(io);
     }
 
     fn grid_press(&mut self, kid: &str, repeat: bool, io: &mut dyn Io) {
@@ -499,13 +638,21 @@ impl Controller {
             }
             return;
         }
-        // before a pick: digits are a count, the repeat key replays the last action
+        if self.hist_sel.is_some() && self.history_press(kid, io) {
+            return;
+        }
+        // before a pick: digits are a count, the repeat key replays the last action,
+        // the history key steps back to older ones
         let picking = self.grid.prefix.is_some() || self.grid.cell.is_some() || self.dragging;
         if !picking {
             if kid == self.g_repeat {
                 let n = self.count.max(1);
                 self.count = 0;
-                self.replay(n, io);
+                self.replay(n, 0, io);
+                return;
+            }
+            if kid == self.g_history {
+                self.history_step(io);
                 return;
             }
             if let Some(d) = kid.parse::<u32>().ok().filter(|_| kid.len() == 1) {
@@ -544,6 +691,12 @@ impl Controller {
 
     fn grid_move(&mut self, pos: Option<Point>, io: &mut dyn Io) {
         let Some((x, y)) = pos else { return };
+        if self.cfg.grid.snap && self.cfg.grid.hot_spots > 0 {
+            // what is there, so a pick here teaches its spot which element it is
+            self.ident_id += 1;
+            self.seen = None;
+            io.identify(self.ident_id, (x, y));
+        }
         if self.dragging {
             self.glide(x, y, io);
         } else {
@@ -612,7 +765,7 @@ impl Controller {
             return;
         }
         if self.held_mod(&self.g_right_mod.clone()) {
-            self.last = Some(Action { pick: self.current_pick(), kind: ActionKind::Right });
+            self.record(Action { pick: self.current_pick(), kind: ActionKind::Right });
             // close first: a context menu (GTK) grabs the keyboard as it opens and
             // closes again at once if vim_mouse still holds it
             self.end_grid(false, io);
@@ -620,9 +773,10 @@ impl Controller {
             self.ui.ripple(io.cursor(), Kind::Drag, self.now);
             return;
         }
-        match &mut self.last {
+        // history only once the clicks are over, so a double click is one entry
+        match &mut self.pending_click {
             Some(Action { kind: ActionKind::Click(n), .. }) if self.post_click => *n += 1,
-            _ => self.last = Some(Action { pick: self.current_pick(), kind: ActionKind::Click(1) }),
+            _ => self.pending_click = Some(Action { pick: self.current_pick(), kind: ActionKind::Click(1) }),
         }
         self.grid.hide();
         io.click(Button::Left);
@@ -719,7 +873,8 @@ impl Controller {
     }
 
     fn drop(&mut self, io: &mut dyn Io) {
-        self.last = Some(Action { pick: self.drag_pick.take(), kind: ActionKind::Drag(self.current_pick()) });
+        let drop = Action { pick: self.drag_pick.take(), kind: ActionKind::Drag(self.current_pick()) };
+        self.record(drop);
         self.dropping = true;
         self.grid.hide();
         let (x, y) = self.motion_target(io);
@@ -771,6 +926,10 @@ impl Controller {
         self.motion.clear();
         self.grid.drag_from = None;
         self.ui.hide_help();
+        self.close_history();
+        if let Some(click) = self.pending_click.take() {
+            self.record(click);
+        }
         self.post_deadline = None;
         self.post_click = false;
         self.grid.hide();
@@ -804,9 +963,147 @@ impl Controller {
         at
     }
 
-    /// Run the last action `n` times, as queued steps (moves, clicks, waits).
-    fn replay(&mut self, n: u32, io: &mut dyn Io) {
-        let Some(action) = self.last.clone() else {
+    /// The newest finished grid action.
+    #[cfg(test)]
+    pub fn last(&self) -> Option<&Action> {
+        self.history.front()
+    }
+
+    /// Put `a` first in the history; an older copy of it goes, so entries stay different.
+    fn record(&mut self, a: Action) {
+        self.learn(&a);
+        self.history.retain(|h| *h != a);
+        self.history.push_front(a);
+        self.history.truncate(self.cfg.grid.history_size.max(1));
+    }
+
+    /// Remember where a picked action landed (and a drag dropped), for the usual targets.
+    /// Actions on the pointer's own spot (no cell picked) teach nothing.
+    fn learn(&mut self, a: &Action) {
+        let mut at: Vec<Point> = a.pick.clone().and_then(|p| self.resolve(&p)).into_iter().collect();
+        if let ActionKind::Drag(Some(to)) = &a.kind {
+            at.extend(self.resolve(&to.clone()));
+        }
+        for p in at {
+            let el = self.seen.as_ref().filter(|(sp, _)| *sp == p).and_then(|(_, e)| e.clone());
+            self.hot.learn(self.focus.as_ref(), p, el.as_ref());
+        }
+    }
+
+    /// The history key: first the action before the last, then the whole history, numbered.
+    fn history_step(&mut self, io: &mut dyn Io) {
+        let n = self.history.len();
+        match self.hist_sel {
+            None if n == 0 => {
+                self.ui.toast("nothing to repeat yet", Kind::Info, 1500, self.now);
+                return;
+            }
+            None if n == 1 => {
+                let msg = format!("no older action yet  ·  {} repeats the last one", self.cfg.grid.repeat);
+                self.ui.toast(&msg, Kind::Info, 1500, self.now);
+                return;
+            }
+            None => self.hist_sel = Some(1),
+            Some(i) => {
+                self.hist_panel = true;
+                self.hist_sel = Some((i + 1) % n);
+            }
+        }
+        self.show_history(io);
+    }
+
+    /// A key while the history is open. False: not ours, the history closed and the
+    /// key does what it always does.
+    fn history_press(&mut self, kid: &str, io: &mut dyn Io) -> bool {
+        let n = self.count.max(1);
+        if kid == self.g_history {
+            self.history_step(io);
+        } else if kid == self.g_repeat {
+            let i = self.hist_sel.unwrap_or(0);
+            self.count = 0;
+            self.replay(n, i, io);
+        } else if let Some(d) = kid.parse::<usize>().ok().filter(|_| kid.len() == 1) {
+            if (1..=self.history.len()).contains(&d) {
+                self.count = 0;
+                self.replay(n, d - 1, io);
+            }
+        } else if kid == self.g_cancel {
+            self.count = 0;
+            self.close_history();
+        } else {
+            self.close_history();
+            return false;
+        }
+        true
+    }
+
+    /// Draw the browsed entry (or all of them) on the grid and list them under the badge.
+    fn show_history(&mut self, io: &mut dyn Io) {
+        let Some(sel) = self.hist_sel else { return };
+        let here = io.cursor();
+        let shown: Vec<usize> = if self.hist_panel { (0..self.history.len()).collect() } else { vec![sel] };
+        let mut marks = Vec::new();
+        let mut lines = Vec::new();
+        let (repeat, history) = (self.cfg.grid.repeat.clone(), self.cfg.grid.history.clone());
+        let times = if self.count > 1 { format!("{} ×  ·  ", self.count) } else { String::new() };
+        if self.hist_panel {
+            let head = format!("{times}1-{} or {repeat} runs  ·  {history} older  ·  Esc closes", self.history.len());
+            lines.push((head, Kind::Info));
+        }
+        for i in shown {
+            let a = self.history[i].clone();
+            let at = match &a.pick {
+                Some(p) => self.resolve(p),
+                None => Some(here),
+            };
+            let to = match &a.kind {
+                ActionKind::Drag(to) => Some(to.as_ref().and_then(|p| self.resolve(p)).or(at)),
+                _ => None,
+            };
+            if let Some(at) = at {
+                marks.push(Mark { label: (i + 1).to_string(), at, to: to.flatten(), selected: i == sel });
+            }
+            let mut text = format!("{}  ·  {}", i + 1, self.describe(&a));
+            if at.is_none() {
+                text += "  (not on this grid)";
+            }
+            if !self.hist_panel {
+                text = format!("{times}{text}  ·  {repeat} runs it  ·  {history} again: all {}", self.history.len());
+            }
+            lines.push((text, if i == sel { Kind::Grid } else { Kind::Info }));
+        }
+        self.grid.set_marks(marks);
+        self.ui.set_panel(lines);
+    }
+
+    fn close_history(&mut self) {
+        self.hist_sel = None;
+        self.hist_panel = false;
+        self.grid.set_marks(Vec::new());
+        self.ui.set_panel(Vec::new());
+    }
+
+    /// "double click BC5", "drag BC → XY", "right click at the pointer".
+    fn describe(&self, a: &Action) -> String {
+        let at = |p: &Option<Pick>| p.as_ref().map_or("at the pointer".to_string(), |p| self.grid.label(p.cell, &p.subs));
+        match &a.kind {
+            ActionKind::Click(1) => format!("click {}", at(&a.pick)),
+            ActionKind::Click(2) => format!("double click {}", at(&a.pick)),
+            ActionKind::Click(3) => format!("triple click {}", at(&a.pick)),
+            ActionKind::Click(n) => format!("{n} clicks {}", at(&a.pick)),
+            ActionKind::Right => format!("right click {}", at(&a.pick)),
+            ActionKind::MoveOnly => format!("move to {}", at(&a.pick)),
+            ActionKind::Drag(to) => match to {
+                Some(_) => format!("drag {} → {}", at(&a.pick), at(to)),
+                None => format!("drag {} (dropped there)", at(&a.pick)),
+            },
+        }
+    }
+
+    /// Run history entry `idx` (0 = the last action) `n` times, as queued steps
+    /// (moves, clicks, waits). It becomes the last action.
+    fn replay(&mut self, n: u32, idx: usize, io: &mut dyn Io) {
+        let Some(action) = self.history.get(idx).cloned() else {
             self.ui.toast("nothing to repeat yet", Kind::Info, 1500, self.now);
             return;
         };
@@ -815,7 +1112,8 @@ impl Controller {
             Some(p) => match self.resolve(p) {
                 Some(at) => at,
                 None => {
-                    self.ui.toast("the last action's cell is not on this grid", Kind::Warn, 2000, self.now);
+                    let which = if idx == 0 { "the last action's" } else { "that action's" };
+                    self.ui.toast(&format!("{which} cell is not on this grid"), Kind::Warn, 2000, self.now);
                     return;
                 }
             },
@@ -844,6 +1142,8 @@ impl Controller {
         }
         // apart by more than the multi-click time, so repeats never merge into a double click
         let gap = self.cfg.multi_click_ms + 60;
+        self.close_history();
+        self.record(action.clone());
         self.stop_motion(false, io);
         self.grid.hide();
         self.replaying = true;
@@ -950,7 +1250,9 @@ impl Controller {
         let dragging = self.buttons_down.contains(&Button::Left);
         let mut label = String::from(if dragging { "DRAG" } else { "FREE" });
         let boosts = self.held.iter().filter(|k| self.f_boost.contains(*k)).count();
-        if self.held.contains(&self.f_slow) {
+        if self.slower_held() {
+            label += " · slower";
+        } else if self.held.contains(&self.f_slow) {
             label += " · slow";
         } else if boosts > 0 {
             label += " · fast";
@@ -973,8 +1275,16 @@ impl Controller {
         let mut factor = 1.0 + self.cfg.free.boost_factor * n;
         if self.held.contains(&self.f_slow) {
             factor *= self.cfg.free.slow_factor;
+            if self.slower_held() {
+                factor *= self.cfg.free.slower_factor;
+            }
         }
         factor
+    }
+
+    /// The slower key only counts while the slow key is held too.
+    fn slower_held(&self) -> bool {
+        self.held.contains(&self.f_slow) && self.held.contains(&self.f_slower)
     }
 
     fn tick(&mut self, io: &mut dyn Io) {

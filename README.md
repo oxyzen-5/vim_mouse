@@ -78,12 +78,15 @@ All keys pass through to your apps until you tap a hotkey on its own
 | Grid | Backspace | Undo the last key (steps back one zoom level) |
 | Grid, before a pick | `.` | Repeat the last grid action (click, double click, right click, drag or move) on the grid as it is now; Esc stops it |
 | Grid, before a pick | digits, then `.` | Repeat it that many times (`3 .`), apart enough not to merge into a double click |
+| Grid, before a pick | `,` | Pick the action before the last (marked `2` on the grid); `.` runs it |
+| Grid, before a pick | `,` `,` … | Show the last 5 actions, numbered on the grid and listed at the top; a digit runs one, `,` steps further back, `.` runs the highlighted one, Esc closes. Digits first still set a count (`3 , .`). An action you run again becomes the last one |
 | Grid | tap Alt | Keep the pointer here and close |
 | Grid | tap Shift | Next monitor |
 | Grid | Esc | Close and put the pointer back |
 | Free | hold h j k l | Move |
 | Free | hold s / d / f | Faster (they stack) |
 | Free | hold a | Slower |
+| Free | hold a + w | Slower still (half of `a`'s speed) |
 | Free | Space / r / e | Left / right / middle button (hold to drag) |
 | Free | m , . / | Scroll up, down, left, right |
 | Free | Esc, or tap Left Ctrl | Back to normal typing |
@@ -96,11 +99,33 @@ All keys pass through to your apps until you tap a hotkey on its own
   the picked box splits into a finer 3x3 (same 1-9 layout, smaller digits), so a point between
   two digits is a digit or two away. With the default 96 px panel the steps are 32, 11
   and 4 px; at the deepest level a digit replaces the last pick.
+- **Usual targets**: the cells you pick most in the focused app (up to 5,
+  `grid.hot_spots`, 0 = off) get a yellow ring, a yellow label and a rank number, before
+  you type a key; after the row key only the ones in that row stay ringed. A ringed cell's
+  two keys put the pointer on the exact point you usually pick there (the one you pick
+  more, if the cell holds two), not the cell's centre; digits still refine from the
+  usual 3x3 around the cell, and Backspace from a digit goes back to that point.
+  On Linux the rings also snap to real buttons (`grid.snap`): as the grid opens, vim_mouse
+  asks the accessibility tree (AT-SPI) what is under each ring, and when it is a button,
+  link, tab or other clickable element up to 3 cells across, the ring's keys land on its
+  centre and the element is outlined. Bigger elements (a text field, a page) keep your own
+  point. Each spot also remembers which element you picked there (its role and name,
+  such as "push button Send"; unnamed icon buttons are not remembered), so when the layout
+  changes the ring follows that element to the cell it is in now, and while it is not
+  showing its ring goes to your next usual target. Picks on the same element count
+  together however far it moved. The answer takes tens of milliseconds and never holds up
+  the grid; where an app exposes nothing, rings stay where you picked. A spot counts
+  after about two picks, and older picks count for less with each new one. Picks are kept
+  per app (X11: the focused window's class) as offsets from the window's nearer edges, so a
+  button keeps its ring when the window moves or is resized; picks outside the app's
+  window, or where the app is unknown (Windows and macOS for now), count for the whole
+  desktop. They are saved in `hotspots.yaml` next to the config and never leave the
+  machine; delete the file to start over.
 - **Pointer glide**: grid jumps ease to the target in about 80 ms so the eye can follow
   (`theme.animate_ms`, 0 = jump). A click always waits for the pointer to arrive.
 - **Drags**: a dashed line runs from where the drag started to the drop point.
 - **Free mode HUD**: a ring around the pointer with a chip - `FREE`, `FREE · fast`,
-  `FREE · slow`, `DRAG` - and the buttons being held (`L`, `R`, `M`). Near a screen edge
+  `FREE · slow`, `FREE · slower`, `DRAG` - and the buttons being held (`L`, `R`, `M`). Near a screen edge
   the chip flips to stay visible.
 - **Click ripples**: a ring grows and fades where each click lands (yellow left, orange
   right / drop, green free mode).
@@ -111,6 +136,11 @@ All keys pass through to your apps until you tap a hotkey on its own
   (`label_outline`, so they read over busy or light pages), and turns the HUD and ripples on or off.
 
 ## Known limits
+
+- **Snapping needs apps that expose their accessibility tree.** GTK and Qt apps do.
+  Chrome, Chromium and Electron apps (VS Code, Slack) show only their window until
+  accessibility is on for them: start them with `--force-renderer-accessibility`, or turn
+  on the desktop's screen reader setting. Elsewhere rings land on your usual point.
 
 - **Open context menus own the keyboard (X11).** While a right-click menu is open the grid
   cannot start ("Another app is holding the keyboard"). Use the menu's own keys
@@ -195,7 +225,8 @@ CARGO_TARGET_DIR=target-mac cargo check --target x86_64-apple-darwin
 | `src/settings.rs` | Settings window (egui) |
 | `src/demo.rs` | Demo lessons (egui) |
 | `src/state.rs` | `state.yaml`: demo shown, last version |
-| `src/platform/` | One backend per OS: `x11.rs`, `windows.rs`, `macos.rs` |
+| `src/hot.rs` | `hotspots.yaml`: where you usually pick, per app, for the grid's rings |
+| `src/platform/` | One backend per OS: `x11.rs`, `windows.rs`, `macos.rs`; `atspi.rs`, the Linux accessibility lookups for snapping rings |
 | `config.example.yaml` | Every setting with its default |
 | `CHANGELOG.md` | What changed in each version |
 | `assets/` | DejaVu Sans Bold for the HUD, toasts and help sheet (Bitstream Vera licence); Liberation Serif, a free font with the metrics of Times New Roman, for the grid letters and 3x3 digits (SIL OFL); `icon.png`, the tray icon at 256 px for this README (drawn by `src/platform/icon.rs`) |

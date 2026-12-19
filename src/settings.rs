@@ -203,7 +203,7 @@ fn clashes(cfg: &Config) -> Vec<String> {
     let f = &cfg.free;
     let help = ("key help", cfg.hotkeys.help.clone());
     let mut grid_keys: Vec<(&str, String)> =
-        vec![("click", g.click.clone()), ("undo", g.undo.clone()), ("cancel", g.cancel.clone()), ("repeat", g.repeat.clone()), help.clone()];
+        vec![("click", g.click.clone()), ("undo", g.undo.clone()), ("cancel", g.cancel.clone()), ("repeat", g.repeat.clone()), ("history", g.history.clone()), help.clone()];
     grid_keys.extend(g.subgrid_keys.chars().map(|c| ("3x3 key", c.to_string())));
     let n = g.rows.max(g.cols);
     grid_keys.extend(g.keys.chars().take(n).map(|c| ("grid letter", c.to_string())));
@@ -214,6 +214,7 @@ fn clashes(cfg: &Config) -> Vec<String> {
         ("up", f.up.clone()),
         ("right", f.right.clone()),
         ("slow", f.slow.clone()),
+        ("slower", f.slower.clone()),
         ("left button", f.click_left.clone()),
         ("right button", f.click_right.clone()),
         ("middle button", f.click_middle.clone()),
@@ -351,6 +352,14 @@ fn grid(ui: &mut egui::Ui, cfg: &mut Config) {
     key(ui, "Next monitor", "Tap: move the grid to the next monitor", &mut g.next_monitor);
     key(ui, "Undo", "Take back the last key", &mut g.undo);
     key(ui, "Repeat", "Before a pick: redo the last action; digits first = a count (3 .)", &mut g.repeat);
+    key(ui, "History", "Before a pick: the action before the last; again: all of them, numbered", &mut g.history);
+    label(ui, "History size", "How many past actions the history keeps");
+    ui.add(egui::Slider::new(&mut g.history_size, 1..=9));
+    ui.end_row();
+    label(ui, "Usual targets", "How many of your most-picked cells (for the focused app) the grid rings; 0 = off");
+    ui.add(egui::Slider::new(&mut g.hot_spots, 0..=9));
+    ui.end_row();
+    check(ui, "Snap to buttons", "Linux: a ring lands on the centre of the button or link under it (accessibility tree)", &mut g.snap);
     key(ui, "Cancel", "Close and put the pointer back", &mut g.cancel);
 
     heading(ui, "Drags");
@@ -364,9 +373,11 @@ fn free(ui: &mut egui::Ui, cfg: &mut Config) {
     num(ui, "Speed", "Pointer speed with no speed keys held", &mut f.base_speed, 50.0..=5000.0, " px/s", true);
     num(ui, "Faster step", "Each faster key held adds this × speed", &mut f.boost_factor, 0.0..=10.0, "×", false);
     num(ui, "Slow factor", "Speed × this while the slow key is held (smaller = finer)", &mut f.slow_factor, 0.01..=1.0, "×", true);
+    num(ui, "Slower factor", "Slow speed × this while the slower key is held with the slow key", &mut f.slower_factor, 0.01..=1.0, "×", true);
     label(ui, "", "");
     ui.weak(format!(
-        "slow: {:.0} px/s · normal: {:.0} px/s · all faster keys: {:.0} px/s",
+        "slower: {:.1} px/s · slow: {:.0} px/s · normal: {:.0} px/s · all faster keys: {:.0} px/s",
+        f.base_speed * f.slow_factor * f.slower_factor,
         f.base_speed * f.slow_factor,
         f.base_speed,
         f.base_speed * (1.0 + f.boost_factor * f.boost.len() as f64)
@@ -391,6 +402,7 @@ fn free(ui: &mut egui::Ui, cfg: &mut Config) {
     }
     ui.end_row();
     key(ui, "Slower", "Hold for fine moves", &mut f.slow);
+    key(ui, "Slower still", "Hold with the slower key for even finer moves", &mut f.slower);
 
     heading(ui, "Buttons and scrolling");
     key(ui, "Left button", "Hold to drag", &mut f.click_left);

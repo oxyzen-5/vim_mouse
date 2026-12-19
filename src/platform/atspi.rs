@@ -1,0 +1,338 @@
+//! AT-SPI (the Linux accessibility bus): which clickable element is under a point.
+//!
+//! Two questions, both answered later as events, so a slow or hung app never holds up
+//! the grid:
+//! - `Job::Identify`: which element is at the point a grid pick just landed on, so the
+//!   spot can remember it (a role and a name: "push button Send").
+//! - `Job::Snap`, as the grid opens with usual targets ringed: what is under each
+//!   ring now, and for a spot with a remembered element that is no longer there,
+//!   where it went (a bounded walk of the window's tree) or that it is not showing.
+//!
+//! One worker thread owns the D-Bus connection (zbus on a small tokio runtime, as the
+//! tray's is) and answers only the newest question of each kind. Every call has a timeout.
+//!
+//! What an app exposes is up to the app: GTK and Qt apps answer at once; Chromium
+//! and Electron apps (Chrome, VS Code, Slack) show only their window until
+//! accessibility is turned on for them (`--force-renderer-accessibility`, or the
+//! desktop's screen reader setting).
+
+use std::collections::HashMap;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use zbus::zvariant::{DynamicType, OwnedObjectPath, Type};
+use zbus::Connection;
+
+use super::{Elem, Event, Found, Point, Rect};
+
+/// Longest one D-Bus call may take, and one whole question.
+const CALL: Duration = Duration::from_millis(250);
+const JOB: Duration = Duration::from_millis(800);
+/// After the bus could not be reached, wait this long before trying again.
+const RETRY: Duration = Duration::from_secs(10);
+/// How deep a hit test walks (window → panel → … → button).
+const MAX_DEPTH: usize = 24;
+/// Most elements one search for moved targets reads before giving up.
+const WALK_BUDGET: usize = 400;
+
+const NULL: &str = "/org/a11y/atspi/null";
+const ROOT: &str = "/org/a11y/atspi/accessible/root";
+const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const COMPONENT: &str = "org.a11y.atspi.Component";
+const ACTION: &str = "org.a11y.atspi.Action";
+/// GetExtents / GetAccessibleAtPoint in screen coordinates.
+const SCREEN: u32 = 0;
+
+/// One question about the app with process `pid`, whose focused window is `win`.
+pub enum Job {
+    Snap { id: u64, pid: u32, win: Rect, targets: Vec<(Point, Option<Elem>)> },
+    Identify { id: u64, pid: u32, win: Rect, point: Point },
+}
+
+pub struct Snapper {
+    jobs: Sender<Job>,
+}
+
+impl Snapper {
+    /// Start the worker; it connects on the first question. Answers go to `out`.
+    pub fn spawn(out: Sender<Event>) -> Option<Snapper> {
+        let (jobs, rx) = channel();
+        std::thread::Builder::new().name("vim_mouse-atspi".into()).spawn(move || worker(rx, out)).ok()?;
+        Some(Snapper { jobs })
+    }
+
+    pub fn ask(&self, job: Job) {
+        let _ = self.jobs.send(job);
+    }
+}
+
+fn worker(rx: Receiver<Job>, out: Sender<Event>) {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+    let mut bus = Bus { conn: None, failed: None, apps: HashMap::new() };
+    while let Ok(first) = rx.recv() {
+        // only the newest question of each kind matters: the grid has moved on
+        let (mut snap, mut ident) = (None, None);
+        for job in std::iter::once(first).chain(rx.try_iter()) {
+            match job {
+                Job::Snap { .. } => snap = Some(job),
+                Job::Identify { .. } => ident = Some(job),
+            }
+        }
+        // the rings first: they are on screen now
+        for job in [snap, ident].into_iter().flatten() {
+            let ev = match job {
+                Job::Snap { id, pid, win, targets } => {
+                    let n = targets.len();
+                    let found = rt
+                        .block_on(async { tokio::time::timeout(JOB, bus.snap(pid, win, &targets)).await.ok() })
+                        .unwrap_or_else(|| vec![Found::Unknown; n]);
+                    Event::Snapped { id, found }
+                }
+                Job::Identify { id, pid, win, point } => {
+                    let elem = rt
+                        .block_on(async { tokio::time::timeout(JOB, bus.identify(pid, win, point)).await.ok() })
+                        .flatten();
+                    Event::Identified { id, point, elem }
+                }
+            };
+            if out.send(ev).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+struct Bus {
+    conn: Option<Connection>,
+    failed: Option<Instant>,
+    /// Process id → the app's name on the accessibility bus.
+    apps: HashMap<u32, String>,
+}
+
+/// An element: its bus name and object path.
+type Node = (String, String);
+
+async fn call<B, R>(c: &Connection, dest: &str, path: &str, iface: &str, method: &str, body: &B) -> Option<R>
+where
+    B: serde::Serialize + DynamicType,
+    R: serde::de::DeserializeOwned + Type,
+{
+    let msg = tokio::time::timeout(CALL, c.call_method(Some(dest), path, Some(iface), method, body)).await.ok()?.ok()?;
+    msg.body().deserialize::<R>().ok()
+}
+
+async fn extents(c: &Connection, n: &Node) -> Option<Rect> {
+    let (x, y, w, h): (i32, i32, i32, i32) = call(c, &n.0, &n.1, COMPONENT, "GetExtents", &SCREEN).await?;
+    (w > 0 && h > 0).then_some(Rect::new(x, y, w, h))
+}
+
+/// Its role and name; None for an unnamed element (an icon button with no label),
+/// which is too easy to mistake for another one.
+async fn elem(c: &Connection, n: &Node) -> Option<Elem> {
+    let role: u32 = call(c, &n.0, &n.1, ACCESSIBLE, "GetRole", &()).await?;
+    let name: zbus::zvariant::OwnedValue =
+        call(c, &n.0, &n.1, "org.freedesktop.DBus.Properties", "Get", &(ACCESSIBLE, "Name")).await?;
+    let name = String::try_from(name).ok()?.trim().to_string();
+    (!name.is_empty()).then_some(Elem { role, name })
+}
+
+async fn children(c: &Connection, n: &Node) -> Vec<Node> {
+    let list: Option<Vec<(String, OwnedObjectPath)>> = call(c, &n.0, &n.1, ACCESSIBLE, "GetChildren", &()).await;
+    list.unwrap_or_default().into_iter().map(|(d, p)| (d, p.as_str().to_string())).filter(|(d, p)| !d.is_empty() && p != NULL).collect()
+}
+
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
+impl Bus {
+    async fn connect(&mut self) -> Option<Connection> {
+        if let Some(c) = &self.conn {
+            return Some(c.clone());
+        }
+        if self.failed.is_some_and(|t| t.elapsed() < RETRY) {
+            return None;
+        }
+        let conn = async {
+            let session = Connection::session().await.ok()?;
+            let addr: String = call(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", &()).await?;
+            let b = zbus::connection::Builder::address(addr.as_str()).ok()?;
+            tokio::time::timeout(CALL * 2, b.build()).await.ok()?.ok()
+        }
+        .await;
+        match conn {
+            Some(c) => {
+                self.conn = Some(c.clone());
+                self.failed = None;
+                Some(c)
+            }
+            None => {
+                eprintln!("vim_mouse: the accessibility bus is not reachable; rings stay where you picked");
+                self.failed = Some(Instant::now());
+                None
+            }
+        }
+    }
+
+    /// The app with process `pid` on the bus; the list is read again when it is not known.
+    async fn app(&mut self, c: &Connection, pid: u32) -> Option<String> {
+        if let Some(name) = self.apps.get(&pid) {
+            return Some(name.clone());
+        }
+        let list: Vec<(String, OwnedObjectPath)> =
+            call(c, "org.a11y.atspi.Registry", ROOT, ACCESSIBLE, "GetChildren", &()).await?;
+        self.apps.clear();
+        for (name, _) in list {
+            let p: Option<u32> = call(
+                c,
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetConnectionUnixProcessID",
+                &name.as_str(),
+            )
+            .await;
+            if let Some(p) = p {
+                self.apps.entry(p).or_insert(name);
+            }
+        }
+        self.apps.get(&pid).cloned()
+    }
+
+    /// The app's top-level window that is the focused one: the frame closest to `win`.
+    async fn frame(&mut self, pid: u32, win: Rect) -> Option<(Connection, Node)> {
+        let c = self.connect().await?;
+        let app = self.app(&c, pid).await?;
+        let root = (app, ROOT.to_string());
+        let frames = children(&c, &root).await;
+        if frames.is_empty() {
+            self.apps.remove(&pid); // gone or restarted: look it up again next time
+            return None;
+        }
+        let mut best: Option<(Node, i64)> = None;
+        for f in frames {
+            let Some(r) = extents(&c, &f).await else { continue };
+            let off = |a: i32, b: i32| (a - b).unsigned_abs() as i64;
+            let d = off(r.x, win.x) + off(r.y, win.y) + off(r.w, win.w) + off(r.h, win.h);
+            if best.as_ref().is_none_or(|(_, bd)| d < *bd) {
+                best = Some((f, d));
+            }
+        }
+        best.map(|(f, _)| (c, f))
+    }
+
+    async fn identify(&mut self, pid: u32, win: Rect, p: Point) -> Option<Elem> {
+        let (c, frame) = self.frame(pid, win).await?;
+        let (node, _) = hit(&c, &frame, p).await.found?;
+        elem(&c, &node).await
+    }
+
+    async fn snap(&mut self, pid: u32, win: Rect, targets: &[(Point, Option<Elem>)]) -> Vec<Found> {
+        let mut out = vec![Found::Unknown; targets.len()];
+        let Some((c, frame)) = self.frame(pid, win).await else { return out };
+        let mut missing = Vec::new();
+        let mut exposes = false;
+        for (i, (p, want)) in targets.iter().enumerate() {
+            let h = hit(&c, &frame, *p).await;
+            exposes |= h.exposes;
+            match (want, h.found) {
+                (None, Some((_, r))) => out[i] = Found::At(r),
+                (None, None) => {}
+                (Some(w), found) => {
+                    let here = match &found {
+                        Some((node, _)) => elem(&c, node).await.as_ref() == Some(w),
+                        None => false,
+                    };
+                    match found {
+                        Some((_, r)) if here => out[i] = Found::At(r),
+                        _ => missing.push(i),
+                    }
+                }
+            }
+        }
+        if missing.is_empty() || !exposes {
+            return out; // an app that shows nothing inside its window: nothing is gone
+        }
+        let wanted: Vec<&Elem> = missing.iter().filter_map(|&i| targets[i].1.as_ref()).collect();
+        let (seen, complete) = walk(&c, &frame, win, &wanted).await;
+        for &i in &missing {
+            let (p, Some(w)) = &targets[i] else { continue };
+            let dist = |r: &Rect| ((r.x + r.w / 2 - p.0) as i64).pow(2) + ((r.y + r.h / 2 - p.1) as i64).pow(2);
+            let near = seen.iter().filter(|(e, _)| e == w).map(|(_, r)| *r).min_by_key(dist);
+            out[i] = match near {
+                Some(r) => Found::At(r),
+                None if complete => Found::Gone,
+                None => Found::Unknown,
+            };
+        }
+        out
+    }
+}
+
+struct Hit {
+    /// The deepest clickable element under the point, and its extents.
+    found: Option<(Node, Rect)>,
+    /// The window answered with anything inside it at all.
+    exposes: bool,
+}
+
+/// Walk down from `frame` to the deepest element under `p` that can be clicked (has actions).
+async fn hit(c: &Connection, frame: &Node, (x, y): Point) -> Hit {
+    let mut cur = frame.clone();
+    let mut out = Hit { found: None, exposes: false };
+    for _ in 0..MAX_DEPTH {
+        let next: Option<(String, OwnedObjectPath)> =
+            call(c, &cur.0, &cur.1, COMPONENT, "GetAccessibleAtPoint", &(x, y, SCREEN)).await;
+        let Some((dest, path)) = next else { break };
+        let next = (dest, path.as_str().to_string());
+        if next.1 == NULL || next == cur || next.0.is_empty() {
+            break;
+        }
+        out.exposes = true;
+        cur = next;
+        let Some(r) = extents(c, &cur).await else { continue };
+        if !r.contains((x, y)) {
+            continue;
+        }
+        let ifaces: Vec<String> = call(c, &cur.0, &cur.1, ACCESSIBLE, "GetInterfaces", &()).await.unwrap_or_default();
+        if ifaces.iter().any(|i| i == ACTION) {
+            out.found = Some((cur.clone(), r));
+        }
+    }
+    out
+}
+
+/// Read the window's tree, breadth first, through branches that overlap it, and keep
+/// the elements named like one of `wanted`, with their extents. `complete`: the whole
+/// tree was read, so one not found is not showing.
+async fn walk(c: &Connection, frame: &Node, win: Rect, wanted: &[&Elem]) -> (Vec<(Elem, Rect)>, bool) {
+    let mut seen = Vec::new();
+    let mut queue = std::collections::VecDeque::from([frame.clone()]);
+    let mut read = 0;
+    while let Some(node) = queue.pop_front() {
+        if read >= WALK_BUDGET {
+            return (seen, false);
+        }
+        let kids = children(c, &node).await;
+        // the children's details at once: one round trip's wait, not one per child
+        let mut set = tokio::task::JoinSet::new();
+        for (i, kid) in kids.iter().enumerate() {
+            let (c, kid) = (c.clone(), kid.clone());
+            set.spawn(async move { (i, extents(&c, &kid).await, elem(&c, &kid).await) });
+        }
+        let mut info = Vec::new();
+        while let Some(Ok(r)) = set.join_next().await {
+            info.push(r);
+        }
+        info.sort_by_key(|(i, ..)| *i);
+        for (i, r, e) in info {
+            read += 1;
+            let Some(r) = r.filter(|r| overlaps(*r, win)) else { continue };
+            if let Some(e) = e.filter(|e| wanted.contains(&e)) {
+                seen.push((e, r));
+            }
+            queue.push_back(kids[i].clone());
+        }
+    }
+    (seen, true)
+}

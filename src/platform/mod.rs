@@ -7,6 +7,8 @@
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
+mod atspi;
+#[cfg(target_os = "linux")]
 mod x11;
 #[cfg(target_os = "linux")]
 pub use x11::open;
@@ -48,6 +50,25 @@ impl Rect {
     }
 }
 
+/// Which element of an app a spot is, as its accessibility tree names it: its role
+/// (the AT-SPI role number: push button, link, page tab…) and its name ("Send").
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Elem {
+    pub role: u32,
+    pub name: String,
+}
+
+/// What the accessibility tree says about one usual target.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Found {
+    /// No answer (the app exposes nothing there, or the search ran out of time).
+    Unknown,
+    /// Its element was looked for in the whole window and is not showing.
+    Gone,
+    /// The clickable element there now (or, for a named spot, where it went).
+    At(Rect),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Button {
     Left,
@@ -79,6 +100,10 @@ pub enum Event {
     Restart,
     /// Tray menu: "Quit".
     Quit,
+    /// The answer to `Io::snap` number `id`, one per target asked about.
+    Snapped { id: u64, found: Vec<Found> },
+    /// The answer to `Io::identify` number `id`: the clickable element at `point`.
+    Identified { id: u64, point: Point, elem: Option<Elem> },
 }
 
 /// Pointer, monitors and keyboard grab: everything the controller touches.
@@ -100,6 +125,19 @@ pub trait Io {
     /// Start (true) or stop keeping keys from other apps. While on, `Event::Key`
     /// still arrives for every key. Returns false if the keyboard could not be taken.
     fn set_grab(&mut self, on: bool) -> bool;
+    /// The focused app (a stable name such as its window class) and its window's
+    /// rectangle, for the grid's usual targets. None where the platform can't tell.
+    fn focus(&self) -> Option<(String, Rect)> {
+        None
+    }
+    /// Ask, in the background, about each usual target of the app `focus` last named:
+    /// the clickable element at its point, or, for one with a remembered element,
+    /// where that element is now. The answer comes as `Event::Snapped` with this
+    /// `id` (or never, where the platform can't tell).
+    fn snap(&mut self, _id: u64, _targets: Vec<(Point, Option<Elem>)>) {}
+    /// Ask, in the background, which clickable element is at `point` in that app;
+    /// the answer comes as `Event::Identified`.
+    fn identify(&mut self, _id: u64, _point: Point) {}
 }
 
 /// An overlay window: borderless, transparent, always on top, never focused,

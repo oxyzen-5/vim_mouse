@@ -125,13 +125,14 @@ fn lessons(cfg: &Config) -> Vec<Lesson> {
             steps: vec![
                 format!("Tap {} on its own: the pointer now moves with keys.", k(&hk.free)),
                 format!(
-                    "Hold {} {} {} {} to move. Hold {} to go faster, {} to go slower and finer.",
+                    "Hold {} {} {} {} to move. Hold {} to go faster, {} to go slower and finer, {} with it for finer still.",
                     k(&f.left),
                     k(&f.down),
                     k(&f.up),
                     k(&f.right),
                     f.boost.iter().map(|b| k(b)).collect::<Vec<_>>().join(" / "),
-                    k(&f.slow)
+                    k(&f.slow),
+                    k(&f.slower)
                 ),
                 format!("{} clicks the small target. {} or tapping {} again ends free mode.", k(&f.click_left), k(&f.exit), k(&hk.free)),
             ],
@@ -161,6 +162,13 @@ fn lessons(cfg: &Config) -> Vec<Lesson> {
                     k(&g.repeat)
                 ),
                 format!("{} alone repeats the last grid action once: a click, double click, right click, drag or move.", k(&g.repeat)),
+                format!(
+                    "{} picks the action before that one ({} runs it); {} again shows the last {}, numbered on the grid: type a number to run one.",
+                    k(&g.history),
+                    k(&g.repeat),
+                    k(&g.history),
+                    g.history_size
+                ),
             ],
             task: Task::Repeat,
         },

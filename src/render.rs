@@ -384,6 +384,19 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
         cv.fill(rounded_rect(2.0, r as f32 * ch + 1.0, w - 4.0, ch - 2.0, 6.0), t.accent.alpha(46.0));
     }
 
+    // your usual targets: before a cell is picked and outside the history; once a row
+    // key is typed, only the ones in that row
+    let hot_on = g.cell.is_none() && g.marks.is_empty();
+    let hot_rank = |r: usize, c: usize| {
+        if !hot_on || row_sel.is_some_and(|s| s != r) {
+            return None;
+        }
+        g.hot.iter().position(|&h| h == (r, c))
+    };
+    for (r, c) in g.hot.iter().copied().filter(|&(r, c)| hot_rank(r, c).is_some()) {
+        cv.fill(rounded_rect(c as f32 * cw + 1.5, r as f32 * ch + 1.5, cw - 3.0, ch - 3.0, 4.0), t.accent.alpha(46.0));
+    }
+
     let faint = t.ink.alpha(38.0);
     let ink = t.ink.alpha(245.0);
     // the edge fades with its letters: faint rows get a faint edge, not dark smudges
@@ -409,7 +422,9 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
             let a = g.keys[r].to_uppercase().to_string();
             let b = g.keys[c].to_uppercase().to_string();
             let (mx, my) = (x + cw / 2.0, y + ch / 2.0);
+            let hot = hot_rank(r, c).is_some();
             match row_sel {
+                None if hot => two_tone(&mut cv, px, mx, my, &a, &b, t.accent, edge(t.accent), t.outline),
                 None if near => two_tone(&mut cv, px, mx, my, &a, &b, around, edge(around), t.outline),
                 None => two_tone(&mut cv, px, mx, my, &a, &b, ink, edge(ink), t.outline),
                 Some(sel) if sel == r => {
@@ -422,6 +437,31 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
                 Some(_) => two_tone(&mut cv, px, mx, my, &a, &b, faint, edge(faint), t.outline),
             }
         }
+    }
+
+    for (r, c) in g.hot.iter().copied() {
+        let Some(rank) = hot_rank(r, c) else { continue };
+        let (x, y) = (c as f32 * cw, r as f32 * ch);
+        cv.stroke(rounded_rect(x + 1.5, y + 1.5, cw - 3.0, ch - 3.0, 4.0), t.accent, 2.0);
+        // the button or link the accessibility tree found there, which the keys land on
+        if let Some(Some(el)) = g.hot.iter().position(|&h| h == (r, c)).and_then(|i| g.hot_el.get(i)) {
+            let (ex, ey) = (el.x as f32 - ox, el.y as f32 - oy);
+            let outline = rounded_rect(ex + 0.5, ey + 0.5, el.w as f32 - 1.0, el.h as f32 - 1.0, 3.0);
+            cv.stroke(outline.clone(), Rgba(0, 0, 0, 150), 3.0);
+            cv.stroke(outline, t.accent, 1.5);
+            cv.fill(PathBuilder::from_circle(ex + el.w as f32 / 2.0, ey + el.h as f32 / 2.0, 2.5), t.accent);
+        }
+        // rank badge in the top right corner, clear of the centred label
+        let br = (ch * 0.26).clamp(5.0, 9.0);
+        let (bx, by) = (x + cw - br - 1.5, y + br + 1.5);
+        cv.fill(PathBuilder::from_circle(bx, by, br + 1.0), Rgba(0, 0, 0, 160));
+        cv.fill(PathBuilder::from_circle(bx, by, br), t.accent);
+        GRID_TEXT.with(|text| {
+            let label = (rank + 1).to_string();
+            let size = (br * 1.5).floor();
+            let (lx, ly) = text.centred(&label, size, bx, by);
+            cv.text(text, &label, size, lx, ly, Rgba(0, 0, 0, 255));
+        });
     }
 
     if let Some((sx, sy, sw, sh)) = clear {
@@ -486,7 +526,32 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
         cv.dashed(line(a.0, a.1, ex as f32 - ox, ey as f32 - oy), t.drag, 2.5);
         cv.fill(PathBuilder::from_circle(a.0, a.1, 5.0), t.drag);
     }
+    draw_marks(&mut cv, g, t, px);
     cv.pm
+}
+
+/// The history key's past actions: a numbered disc where each lands (the browsed one
+/// in the grid colour, on top) and a dashed line to a drag's drop point.
+fn draw_marks(cv: &mut Canvas, g: &Grid, t: &Theme, px: f32) {
+    let (ox, oy) = (g.screen.x as f32, g.screen.y as f32);
+    let r = 14.0_f32.max(px * 1.05);
+    let order = g.marks.iter().rev().filter(|m| !m.selected).chain(g.marks.iter().filter(|m| m.selected));
+    for m in order {
+        let (x, y) = (m.at.0 as f32 - ox, m.at.1 as f32 - oy);
+        let color = if m.selected { t.accent } else { WHITE };
+        if let Some((tx, ty)) = m.to {
+            let (tx, ty) = (tx as f32 - ox, ty as f32 - oy);
+            cv.dashed(line(x, y, tx, ty), t.drag.alpha(if m.selected { 255.0 } else { 150.0 }), 2.0);
+            cv.fill(PathBuilder::from_circle(tx, ty, 4.0), t.drag);
+        }
+        cv.fill(PathBuilder::from_circle(x, y, r + 2.0), Rgba(0, 0, 0, 200));
+        cv.fill(PathBuilder::from_circle(x, y, r), color);
+        GRID_TEXT.with(|text| {
+            let size = (r * 1.4).floor();
+            let (lx, ly) = text.centred(&m.label, size, x, y);
+            cv.text(text, &m.label, size, lx, ly, Rgba(0, 0, 0, 255));
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -648,6 +713,10 @@ pub fn help_sections(cfg: &Config) -> (Vec<Section>, String) {
             format!("{}  /  3 {}", up(&g.repeat), up(&g.repeat)),
             "repeat the last action  /  3 times".into(),
         ),
+        (
+            format!("{}  /  {} {}", up(&g.history), up(&g.history), up(&g.history)),
+            format!("the action before the last  /  all {}, numbered: digit runs one", g.history_size),
+        ),
         (format!("tap {}", up(&g.move_only)), "keep the pointer here, close".into()),
         (format!("tap {}", up(&g.next_monitor)), "next monitor".into()),
     ];
@@ -662,6 +731,7 @@ pub fn help_sections(cfg: &Config) -> (Vec<Section>, String) {
             format!("{}  /  {}", f.boost.iter().map(|k| up(k)).collect::<Vec<_>>().join(" "), up(&f.slow)),
             "faster (stack) / slower".into(),
         ),
+        (format!("{} + {}", up(&f.slow), up(&f.slower)), "slower still".into()),
         (
             join(&[&f.click_left, &f.click_right, &f.click_middle], " / "),
             "left / right / middle button (hold to drag)".into(),
@@ -757,6 +827,51 @@ mod tests {
         assert_eq!(t.accent, Rgba(255, 212, 0, 255));
         assert_eq!(t.tint.3, (255.0 * 0.3) as u8);
         assert_eq!(t.label_scale, 2.0);
+    }
+
+    #[test]
+    fn history_marks_draw_a_numbered_disc_in_the_grid_colour_when_picked() {
+        let (cfg, text) = (Config::default(), Text::new());
+        let theme = Theme::new(&cfg);
+        let mut g = grid(&cfg);
+        let accent = |pm: &Pixmap, x: u32, y: u32| {
+            let c = pm.pixel(x, y).unwrap().demultiply();
+            (c.red(), c.green(), c.blue()) == (theme.accent.0, theme.accent.1, theme.accent.2)
+        };
+        let plain = draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0);
+        let mark = |sel| crate::grid::Mark { label: "2".into(), at: (400, 300), to: Some((700, 500)), selected: sel };
+        g.set_marks(vec![mark(true)]);
+        let marked = draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0);
+        assert!(accent(&marked, 400 + 9, 300) && !accent(&plain, 409, 300));
+        g.set_marks(vec![mark(false)]);
+        assert!(!accent(&draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0), 409, 300));
+    }
+
+    #[test]
+    fn usual_targets_are_ringed_until_a_cell_is_picked() {
+        let (cfg, text) = (Config::default(), Text::new());
+        let theme = Theme::new(&cfg);
+        let mut g = grid(&cfg);
+        let accent = |pm: &Pixmap, x: u32, y: u32| {
+            let c = pm.pixel(x, y).unwrap().demultiply();
+            (c.red(), c.green(), c.blue()) == (theme.accent.0, theme.accent.1, theme.accent.2)
+        };
+        // cell (3, 5): its ring's left side runs down x = 247
+        let edge = |g: &Grid| accent(&draw_grid(g, &theme, &text, 1.0, (0, 0), 0.0), 247, 97);
+        assert!(!edge(&g));
+        g.set_hot(vec![((3, 5), (260, 100))]);
+        assert!(edge(&g));
+        g.type_key('d'); // its row
+        assert!(edge(&g));
+        g.reset();
+        g.type_key('a'); // another row
+        assert!(!edge(&g));
+        g.type_key('b'); // a cell picked: the 3x3 takes over
+        assert!(!edge(&g));
+        // a snapped ring outlines its element too
+        g.show_on(g.screen);
+        g.set_hot_els(vec![((3, 5), (300, 100), Some(Rect::new(280, 90, 40, 20)))]);
+        assert!(accent(&draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0), 280, 100));
     }
 
     #[test]

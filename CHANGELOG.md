@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+- Free mode: hold `w` together with `a` to go slower still, at half of `a`'s speed
+  (`free.slower`, `free.slower_factor: 0.5`; also in the settings window and help sheet).
+  `w` on its own does nothing. The HUD shows `FREE · slower`.
+- Grid: action history. The last 5 grid actions are kept (`grid.history_size`, 1 to 9;
+  the same action again moves up instead of taking a second slot). Before a pick, `,`
+  (`grid.history`) picks the action before the last and marks it `2` on the grid; `.` runs it.
+  `,` again shows them all, numbered on the grid (a drag also shows its drop point) and
+  listed at the top: a digit runs one, `,` steps further back, Esc closes. A count typed
+  first still applies (`3 , .`), and an action run from the history becomes the last one.
+  The history survives a settings reload.
+- Grid: usual targets. The cells you pick most in the focused app (up to 5, `grid.hot_spots`,
+  0 = off; also in the settings window) get a yellow ring, yellow label and rank number
+  before you type a key; after the row key, only the ones in that row. Picks are kept per
+  app as offsets from the window's nearer edges (X11: `WM_CLASS` of the focused window;
+  Windows and macOS count them for the whole desktop for now), merge within 24 px, fade
+  with every new pick and are saved in `hotspots.yaml` next to the config.
+  A ringed cell's two keys land on the exact point you usually pick in it (the heavier
+  spot if it holds two) instead of the cell's centre; digits refine from the usual 3x3.
+- Linux: rings snap to real buttons (`grid.snap: true`; also in the settings window). As
+  the grid opens, a background thread asks AT-SPI for the clickable element under each
+  ring; one up to 3 cells across is outlined and its centre becomes where the ring's keys
+  land. Answers come in tens of milliseconds, stale ones are dropped, and every D-Bus call
+  has a timeout. Chromium and Electron apps need accessibility turned on to take part.
+- Linux: spots remember their element. Each grid pick asks AT-SPI for the element it
+  landed on (role and name; unnamed ones are skipped) and the spot keeps it in
+  `hotspots.yaml`. When the grid opens and that element is no longer at the spot, a
+  bounded walk of the window's tree (400 elements, children read in parallel) finds where
+  it went, and the ring moves to that cell; if the walk read the whole tree and it is not
+  there, its ring goes to the next usual target (3 spares are asked about). Picks on the
+  same element merge however far it moved; another element in the same place is its own spot.
+
 ## v1.2.0 - 2026-12-19
 
 - MIT licence (`LICENSE`).

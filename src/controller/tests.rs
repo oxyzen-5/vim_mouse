@@ -20,6 +20,11 @@ struct FakeIo {
     screens: Vec<Rect>,
     /// Grab state at each click: a right click must come after the grab is let go.
     grab_at_click: Vec<bool>,
+    /// The focused app and its window, for the usual targets.
+    focus: Option<(String, Rect)>,
+    /// Accessibility questions asked: (id, targets), and (id, point).
+    snaps: Vec<(u64, Vec<(Point, Option<Elem>)>)>,
+    idents: Vec<(u64, Point)>,
 }
 
 impl Io for FakeIo {
@@ -50,6 +55,15 @@ impl Io for FakeIo {
         self.grab = on;
         true
     }
+    fn focus(&self) -> Option<(String, Rect)> {
+        self.focus.clone()
+    }
+    fn snap(&mut self, id: u64, targets: Vec<(Point, Option<Elem>)>) {
+        self.snaps.push((id, targets));
+    }
+    fn identify(&mut self, id: u64, point: Point) {
+        self.idents.push((id, point));
+    }
 }
 
 struct T {
@@ -79,6 +93,9 @@ impl T {
                 fail: false,
                 screens: vec![Rect::new(0, 0, 1280, 720)],
                 grab_at_click: vec![],
+                focus: None,
+                snaps: vec![],
+                idents: vec![],
             },
             now,
             cfg,
@@ -548,6 +565,10 @@ fn boost_keys_stack_and_slow_key_slows() {
     assert!(plain < one, "{plain} < {one}");
     assert!(one < two);
     assert!(slow < plain);
+    // slower only counts with slow held: half of slow's speed
+    let (slower, alone) = (distance(&["a", "w"]), distance(&["w"]));
+    assert!((slower - slow / 2).abs() <= 2, "{slower} ≈ {slow} / 2");
+    assert_eq!(alone, plain);
 }
 
 #[test]
@@ -688,6 +709,10 @@ fn hud_shows_speed_and_held_buttons() {
     t.press("a");
     t.ctl.step(0.01, &mut t.io);
     assert_eq!(hud(&t).unwrap().0, "FREE · slow");
+    t.press("w");
+    t.ctl.step(0.01, &mut t.io);
+    assert_eq!(hud(&t).unwrap().0, "FREE · slower");
+    t.release("w");
     t.release("a");
     t.press("r");
     t.ctl.step(0.01, &mut t.io);
@@ -973,7 +998,7 @@ fn cancelled_picks_do_not_replace_the_last_action() {
     t.wait(t.cfg.multi_click_ms + 80);
     t.tap("shift");
     t.typ(&["x", "y", "esc"]);
-    assert_eq!(t.ctl.last.as_ref().map(|a| a.pick.as_ref().unwrap().cell), Some((1, 2)));
+    assert_eq!(t.ctl.last().map(|a| a.pick.as_ref().unwrap().cell), Some((1, 2)));
 }
 
 #[test]
@@ -988,4 +1013,339 @@ fn other_keys_wait_while_a_replay_runs() {
     replay_done(&mut t);
     assert_eq!(clicks(&t, Button::Left), 3);
     assert_eq!(t.mode(), Mode::Idle);
+}
+
+// ---- history (,) ------------------------------------------------------------------
+/// Click cells one after another (each its own grid), then open the grid again.
+fn click_cells(t: &mut T, cells: &[(&str, &str)]) {
+    for (a, b) in cells {
+        t.typ(&[a, b, "space"]);
+        t.wait(t.cfg.multi_click_ms + 80);
+        assert_eq!(t.mode(), Mode::Idle);
+        t.tap("shift");
+    }
+}
+
+fn history_cells(t: &T) -> Vec<(usize, usize)> {
+    t.ctl.history.iter().map(|a| a.pick.as_ref().unwrap().cell).collect()
+}
+
+#[test]
+fn history_keeps_the_last_five_newest_first() {
+    let mut t = grid();
+    click_cells(&mut t, &[("a", "a"), ("a", "b"), ("a", "c"), ("a", "d"), ("a", "e"), ("a", "f")]);
+    assert_eq!(history_cells(&t), vec![(0, 5), (0, 4), (0, 3), (0, 2), (0, 1)]);
+}
+
+#[test]
+fn the_same_action_again_moves_up_instead_of_filling_the_history() {
+    let mut t = grid();
+    click_cells(&mut t, &[("a", "a"), ("a", "b"), ("a", "a")]);
+    assert_eq!(history_cells(&t), vec![(0, 0), (0, 1)]);
+}
+
+#[test]
+fn a_double_click_is_one_history_entry() {
+    let mut t = grid();
+    click_cells(&mut t, &[("a", "a")]);
+    t.typ(&["a", "a", "space", "space"]);
+    t.wait(t.cfg.multi_click_ms + 80);
+    let kinds: Vec<_> = t.ctl.history.iter().map(|a| a.kind.clone()).collect();
+    assert_eq!(kinds, vec![ActionKind::Click(2), ActionKind::Click(1)]);
+}
+
+#[test]
+fn comma_then_dot_runs_the_action_before_the_last() {
+    let mut t = grid();
+    click_cells(&mut t, &[("b", "c"), ("d", "e")]);
+    t.tap(",");
+    assert_eq!(t.ctl.hist_sel, Some(1));
+    assert!(!t.ctl.hist_panel);
+    // only the browsed one is marked, numbered 2, on its cell
+    let at = t.ctl.grid.cell_center(1, 2);
+    assert_eq!(t.ctl.grid.marks, vec![Mark { label: "2".into(), at, to: None, selected: true }]);
+    assert_eq!(t.ctl.ui.panel.len(), 1);
+    assert!(t.ctl.ui.panel[0].0.contains("click BC"), "{:?}", t.ctl.ui.panel);
+    t.io.pos = (3, 3);
+    t.tap(".");
+    assert!(t.ctl.grid.marks.is_empty() && t.ctl.ui.panel.is_empty());
+    replay_done(&mut t);
+    assert_eq!(t.io.pos, at);
+    assert_eq!(clicks(&t, Button::Left), 3);
+    // it is the last action now: . repeats it
+    assert_eq!(history_cells(&t), vec![(1, 2), (3, 4)]);
+}
+
+#[test]
+fn comma_twice_numbers_the_whole_history_and_a_digit_runs_one() {
+    let mut t = grid();
+    click_cells(&mut t, &[("a", "a"), ("a", "b"), ("a", "c"), ("a", "d")]);
+    t.typ(&[",", ","]);
+    assert!(t.ctl.hist_panel);
+    assert_eq!(t.ctl.hist_sel, Some(2));
+    let labels: Vec<_> = t.ctl.grid.marks.iter().map(|m| (m.label.as_str(), m.selected)).collect();
+    assert_eq!(labels, vec![("1", false), ("2", false), ("3", true), ("4", false)]);
+    assert_eq!(t.ctl.ui.panel.len(), 5); // a header and the four
+    t.tap("4");
+    replay_done(&mut t);
+    assert_eq!(t.io.pos, t.ctl.grid.cell_center(0, 0));
+    assert_eq!(history_cells(&t), vec![(0, 0), (0, 3), (0, 2), (0, 1)]);
+}
+
+#[test]
+fn comma_steps_back_and_wraps_around() {
+    let mut t = grid();
+    click_cells(&mut t, &[("a", "a"), ("a", "b"), ("a", "c")]);
+    t.typ(&[",", ",", ","]);
+    assert_eq!(t.ctl.hist_sel, Some(0));
+    t.tap(".");
+    replay_done(&mut t);
+    assert_eq!(t.io.pos, t.ctl.grid.cell_center(0, 2));
+}
+
+#[test]
+fn a_count_before_comma_runs_the_older_action_that_many_times() {
+    let mut t = grid();
+    click_cells(&mut t, &[("b", "c"), ("d", "e")]);
+    t.typ(&["2", ",", "."]);
+    replay_done(&mut t);
+    assert_eq!(clicks(&t, Button::Left), 4);
+    assert_eq!(t.io.pos, t.ctl.grid.cell_center(1, 2));
+}
+
+#[test]
+fn esc_closes_the_history_but_not_the_grid() {
+    let mut t = grid();
+    click_cells(&mut t, &[("b", "c"), ("d", "e")]);
+    t.typ(&[",", ","]);
+    t.tap("esc");
+    assert_eq!(t.ctl.hist_sel, None);
+    assert!(t.ctl.grid.marks.is_empty() && t.ctl.ui.panel.is_empty());
+    assert_eq!(t.mode(), Mode::Grid);
+    assert_eq!(clicks(&t, Button::Left), 2);
+}
+
+#[test]
+fn a_letter_closes_the_history_and_starts_a_pick() {
+    let mut t = grid();
+    click_cells(&mut t, &[("b", "c"), ("d", "e")]);
+    t.tap(",");
+    t.typ(&["x", "y"]);
+    assert_eq!(t.ctl.hist_sel, None);
+    assert_eq!(t.ctl.grid.cell, Some((23, 24)));
+}
+
+#[test]
+fn comma_with_one_action_says_there_is_nothing_older() {
+    let mut t = grid();
+    t.tap(",");
+    assert!(t.ctl.ui.toasts.iter().any(|m| m.text.contains("nothing to repeat")));
+    click_cells(&mut t, &[("b", "c")]);
+    t.tap(",");
+    assert_eq!(t.ctl.hist_sel, None);
+    assert!(t.ctl.ui.toasts.iter().any(|m| m.text.contains("no older action")));
+}
+
+#[test]
+fn a_drag_in_the_history_is_marked_with_its_drop_point() {
+    let mut t = grid();
+    start_drag(&mut t);
+    t.typ(&["x", "y"]);
+    settle(&mut t);
+    t.tap("space");
+    settle(&mut t);
+    t.tap("shift");
+    click_cells(&mut t, &[("d", "e")]);
+    t.tap(",");
+    let m = &t.ctl.grid.marks[0];
+    assert_eq!((m.at, m.to), (t.ctl.grid.cell_center(1, 2), Some(t.ctl.grid.cell_center(23, 24))));
+    assert!(t.ctl.ui.panel[0].0.contains("drag BC → XY"), "{:?}", t.ctl.ui.panel);
+}
+
+#[test]
+fn history_size_comes_from_the_config() {
+    let mut t = T::with(|c| c.grid.history_size = 2);
+    t.tap("shift");
+    click_cells(&mut t, &[("a", "a"), ("a", "b"), ("a", "c")]);
+    assert_eq!(history_cells(&t), vec![(0, 2), (0, 1)]);
+}
+
+// ---- usual targets ------------------------------------------------------------------
+#[test]
+fn cells_picked_twice_are_ringed_next_time_most_picked_first() {
+    let mut t = grid();
+    click_cells(&mut t, &[("b", "c"), ("d", "e"), ("b", "c"), ("d", "e"), ("b", "c"), ("f", "g")]);
+    // b c three times, d e twice, f g once: not yet a habit
+    assert_eq!(t.ctl.grid.hot, vec![(1, 2), (3, 4)]);
+}
+
+#[test]
+fn usual_targets_belong_to_the_app_that_had_the_focus() {
+    let mut t = grid();
+    t.io.focus = Some(("editor".into(), Rect::new(0, 0, 1280, 720)));
+    t.tap("esc");
+    t.tap("shift");
+    click_cells(&mut t, &[("b", "c"), ("b", "c")]);
+    assert_eq!(t.ctl.grid.hot, vec![(1, 2)]);
+    t.tap("esc");
+    t.io.focus = Some(("browser".into(), Rect::new(0, 0, 1280, 720)));
+    t.tap("shift");
+    assert!(t.ctl.grid.hot.is_empty());
+    // the editor moved: its spot moves with the window's nearer edge
+    t.tap("esc");
+    t.io.focus = Some(("editor".into(), Rect::new(100, 0, 1180, 720)));
+    t.tap("shift");
+    let at = t.ctl.grid.cell_center(1, 2);
+    assert_eq!(t.ctl.grid.hot, vec![t.ctl.grid.cell_at((at.0 + 100, at.1)).unwrap()]);
+}
+
+#[test]
+fn a_click_without_a_pick_and_a_zero_setting_ring_nothing() {
+    let mut t = grid();
+    for _ in 0..2 {
+        t.tap("space"); // clicks where the pointer is: nothing learnt
+        t.wait(t.cfg.multi_click_ms + 80);
+        t.tap("shift");
+    }
+    assert!(t.ctl.grid.hot.is_empty());
+    let mut t = T::with(|c| c.grid.hot_spots = 0);
+    t.tap("shift");
+    click_cells(&mut t, &[("b", "c"), ("b", "c")]);
+    assert!(t.ctl.grid.hot.is_empty());
+}
+
+#[test]
+fn a_ringed_cell_lands_where_you_usually_pick_in_it() {
+    let mut t = grid();
+    // twice: cell b c, then box 4 of its 3x3, which lies in cell b b
+    let mut usual = (0, 0);
+    for _ in 0..2 {
+        t.typ(&["b", "c", "4"]);
+        usual = t.io.pos;
+        t.tap("space");
+        t.wait(t.cfg.multi_click_ms + 80);
+        t.tap("shift");
+    }
+    let cell = t.ctl.grid.cell_at(usual).unwrap();
+    assert_eq!(t.ctl.grid.hot, vec![cell]);
+    assert_ne!(usual, t.ctl.grid.cell_center(cell.0, cell.1));
+    let keys: Vec<String> = [cell.0, cell.1].iter().map(|&i| t.ctl.grid.keys[i].to_string()).collect();
+    t.typ(&[&keys[0], &keys[1]]);
+    assert_eq!(t.io.pos, usual);
+    // and it lands there again next time, so the spot does not drift
+    t.tap("space");
+    t.wait(t.cfg.multi_click_ms + 80);
+    t.tap("shift");
+    assert_eq!(t.ctl.grid.hot_at, vec![usual]);
+}
+
+/// A grid with cell b c as a usual target, opened again: the snap question is asked.
+fn ringed_bc() -> (T, (u64, Vec<Point>)) {
+    let mut t = grid();
+    click_cells(&mut t, &[("b", "c"), ("b", "c")]);
+    let (id, targets) = t.io.snaps.last().cloned().expect("asked about the rings");
+    assert_eq!(targets, vec![(t.ctl.grid.cell_center(1, 2), None)]);
+    (t, (id, targets.into_iter().map(|(p, _)| p).collect()))
+}
+
+#[test]
+fn a_ring_snaps_to_the_button_under_it() {
+    let (mut t, (id, at)) = ringed_bc();
+    let button = Rect::new(at[0].0 - 4, at[0].1 - 8, 30, 20);
+    t.ctl.on_snapped(id, &[Found::At(button)]);
+    assert_eq!(t.ctl.grid.hot_el, vec![Some(button)]);
+    t.typ(&["b", "c"]);
+    assert_eq!(t.io.pos, (button.x + 15, button.y + 10));
+}
+
+#[test]
+fn snapping_skips_big_elements_stale_answers_and_late_ones() {
+    let (mut t, (id, at)) = ringed_bc();
+    let centre = at[0];
+    // a whole text area is no button: keep your own point
+    t.ctl.on_snapped(id, &[Found::At(Rect::new(0, 0, 900, 500))]);
+    assert_eq!((t.ctl.grid.hot_el.clone(), t.ctl.grid.hot_at.clone()), (vec![None], vec![centre]));
+    let button = Rect::new(centre.0 - 4, centre.1 - 8, 30, 20);
+    // an answer about an earlier grid
+    t.ctl.on_snapped(id - 1, &[Found::At(button)]);
+    assert_eq!(t.ctl.grid.hot_el, vec![None]);
+    // after the pick: the pointer is there already
+    t.typ(&["b", "c"]);
+    t.ctl.on_snapped(id, &[Found::At(button)]);
+    assert_eq!(t.io.pos, centre);
+}
+
+#[test]
+fn snapping_off_asks_nothing() {
+    let mut t = T::with(|c| c.grid.snap = false);
+    t.tap("shift");
+    click_cells(&mut t, &[("b", "c"), ("b", "c")]);
+    assert_eq!(t.ctl.grid.hot, vec![(1, 2)]);
+    assert!(t.io.snaps.is_empty());
+}
+
+fn send() -> Elem {
+    Elem { role: 43, name: "Send".into() }
+}
+
+/// Click b c twice, the accessibility tree naming the element there each time.
+fn picked_send_twice() -> T {
+    let mut t = grid();
+    for _ in 0..2 {
+        t.typ(&["b", "c"]);
+        let (id, at) = *t.io.idents.last().expect("asked what is there");
+        assert_eq!(at, t.io.pos);
+        t.ctl.on_identified(id, at, Some(send()));
+        t.tap("space");
+        t.wait(t.cfg.multi_click_ms + 80);
+        t.tap("shift");
+    }
+    t
+}
+
+#[test]
+fn a_pick_remembers_the_element_it_landed_on() {
+    let t = picked_send_twice();
+    let (_, targets) = t.io.snaps.last().unwrap();
+    assert_eq!(targets, &vec![(t.ctl.grid.cell_center(1, 2), Some(send()))]);
+}
+
+#[test]
+fn a_late_answer_still_names_the_spot() {
+    let mut t = grid();
+    for _ in 0..2 {
+        t.typ(&["b", "c", "space"]);
+        t.wait(t.cfg.multi_click_ms + 80); // learnt before the answer
+        let (id, at) = *t.io.idents.last().unwrap();
+        t.ctl.on_identified(id, at, Some(send()));
+        t.tap("shift");
+    }
+    assert_eq!(t.io.snaps.last().unwrap().1[0].1, Some(send()));
+}
+
+#[test]
+fn a_moved_element_takes_its_ring_along() {
+    let mut t = picked_send_twice();
+    let (id, _) = t.io.snaps.last().cloned().unwrap();
+    // Send is now near the bottom right, in cell x y
+    let moved = t.ctl.grid.cell_center(23, 24);
+    let button = Rect::new(moved.0 - 15, moved.1 - 8, 30, 16);
+    t.ctl.on_snapped(id, &[Found::At(button)]);
+    assert_eq!(t.ctl.grid.hot, vec![(23, 24)]);
+    t.typ(&["x", "y"]);
+    assert_eq!(t.io.pos, moved);
+}
+
+#[test]
+fn a_gone_element_hands_its_ring_to_the_next_usual_target() {
+    let mut t = T::with(|c| c.grid.hot_spots = 1);
+    t.tap("shift");
+    click_cells(&mut t, &[("b", "c"), ("b", "c"), ("b", "c"), ("d", "e"), ("d", "e")]);
+    assert_eq!(t.ctl.grid.hot, vec![(1, 2)]);
+    let (id, targets) = t.io.snaps.last().cloned().unwrap();
+    assert_eq!(targets.len(), 2); // one ringed, one spare
+    t.ctl.on_snapped(id, &[Found::Gone, Found::Unknown]);
+    assert_eq!(t.ctl.grid.hot, vec![(3, 4)]);
+    t.typ(&["d", "e"]);
+    assert_eq!(t.io.pos, t.ctl.grid.cell_center(3, 4));
 }
