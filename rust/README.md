@@ -58,7 +58,17 @@ The config file is the same YAML as the Python version's, so one file serves bot
 `VIM_MOUSE_CONFIG` overrides the path. Change only what you need; missing entries keep
 their defaults.
 
+**Settings window:** tray → *Settings…* (Linux), or `vim_mouse --settings [general|grid|free|look]`.
+Every setting has a slider, key field or colour picker; settings that cannot work keep
+Save off, and a key used twice in one mode gets a warning. Save rewrites the whole file
+(comments in it are not kept).
+
+**Live reload:** a running vim_mouse checks the file twice a second and applies a change
+as soon as it is idle (no grid or free mode, no keys held), with a "settings reloaded"
+toast. A file that does not parse is ignored with a warning; the running settings stay.
+
 ```sh
+vim_mouse --settings [TAB]         # the settings window
 vim_mouse --print-default-config   # every setting with its default
 vim_mouse --config-path            # where the config is read from
 vim_mouse --version
@@ -95,5 +105,7 @@ CARGO_TARGET_DIR=target-mac cargo check --target x86_64-apple-darwin
 | `src/grid.rs` | Grid state and geometry, nested 3x3 zoom |
 | `src/render.rs` | Drawing: grid, HUD, ripples, toasts, help sheet (tiny-skia) |
 | `src/config.rs`, `src/keys.rs` | Config file and key names |
+| `src/reload.rs` | Watches the config file for live reload |
+| `src/settings.rs` | Settings window (egui) |
 | `src/platform/` | One backend per OS: `x11.rs`, `windows.rs`, `macos.rs` |
-| `assets/` | DejaVu Sans Bold, used for all text (Bitstream Vera licence) |
+| `assets/` | DejaVu Sans Bold for all text, DejaVu Sans ExtraLight for the grid letters (Bitstream Vera licence) |

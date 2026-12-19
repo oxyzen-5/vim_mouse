@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use tiny_skia::Pixmap;
 
-use crate::config::Config;
-use crate::controller::{Controller, Hud, Kind};
+use crate::config::{self, Config};
+use crate::controller::{Controller, Hud, Kind, Mode};
 use crate::platform::{self, Event, Platform, Rect, Surface};
+use crate::reload::{Change, Watcher};
 use crate::render::{self, Text, Theme};
 
 /// Longest the loop sleeps with nothing scheduled (tray clicks, Ctrl+C).
@@ -26,6 +27,11 @@ pub fn run(cfg: Config) -> Result<(), String> {
     let mut ctl = Controller::new(&cfg, Instant::now());
     let mut pres = Presenter::new(&cfg, plat.as_mut());
     ctl.ui.toast("vim_mouse ready · tap Left Shift: grid · tap Left Ctrl: free mode", Kind::Info, 2500, Instant::now());
+    let mut cfg = cfg;
+    let mut watcher = Watcher::new(config::config_path(), Instant::now());
+    // a config read from disk, waiting for the controller to be idle
+    let mut pending: Option<Config> = None;
+    let mut settings: Option<std::process::Child> = None;
 
     'main: while !quit.load(Ordering::SeqCst) {
         let now = Instant::now();
@@ -37,10 +43,33 @@ pub fn run(cfg: Config) -> Result<(), String> {
                 Event::Key { id, phys, pressed } => ctl.on_key(id.as_deref(), phys, pressed, Instant::now(), io),
                 Event::SetEnabled(on) => ctl.set_enabled(on, io),
                 Event::ToggleHelp => ctl.ui.toggle_help(),
+                Event::OpenSettings => open_settings(&mut settings, &mut ctl, Instant::now()),
                 Event::Quit => break 'main,
             }
         }
         let now = Instant::now();
+        match watcher.poll(now) {
+            Some(Change::Loaded(new)) if new != cfg => pending = Some(new),
+            Some(Change::Loaded(_)) => pending = None,
+            Some(Change::Bad(e)) => {
+                pending = None;
+                eprintln!("vim_mouse: settings not applied: {e}");
+                ctl.ui.toast(&format!("settings not applied: {}", first_line(&e)), Kind::Warn, 5000, now);
+            }
+            None => {}
+        }
+        // swap in a new config only between actions: mid-grid or mid-drag state
+        // (and keys held right now) belong to the old key bindings
+        if pending.is_some() && ctl.mode == Mode::Idle && ctl.held.is_empty() {
+            cfg = pending.take().unwrap();
+            let enabled = ctl.enabled;
+            ctl.shutdown(plat.as_mut());
+            ctl = Controller::new(&cfg, now);
+            ctl.set_enabled(enabled, plat.as_mut());
+            pres.set_config(&cfg);
+            eprintln!("vim_mouse: settings reloaded");
+            ctl.ui.toast("settings reloaded", Kind::Info, 1500, now);
+        }
         ctl.poll(now, plat.as_mut());
         ctl.ui.expire(now, render::RIPPLE_MS);
         pres.update(&ctl, plat.as_mut(), now);
@@ -48,6 +77,26 @@ pub fn run(cfg: Config) -> Result<(), String> {
     ctl.shutdown(plat.as_mut());
     pres.hide_all();
     Ok(())
+}
+
+/// Start the settings window (this binary with --settings), unless it is open already.
+fn open_settings(child: &mut Option<std::process::Child>, ctl: &mut Controller, now: Instant) {
+    if let Some(c) = child {
+        if matches!(c.try_wait(), Ok(None)) {
+            return; // still open
+        }
+    }
+    let started = std::env::current_exe()
+        .and_then(|exe| std::process::Command::new(exe).arg("--settings").spawn());
+    match started {
+        Ok(c) => *child = Some(c),
+        Err(e) => ctl.ui.toast(&format!("could not open settings: {e}"), Kind::Warn, 4000, now),
+    }
+}
+
+/// The first line of an error, for a toast.
+fn first_line(e: &str) -> &str {
+    e.lines().next().unwrap_or(e)
 }
 
 /// Owns the overlay windows and redraws them when the state they show changes.
@@ -88,6 +137,16 @@ impl Presenter {
             ripples: Vec::new(),
             ripples_live: 0,
         }
+    }
+
+    /// Take a reloaded config: everything drawn from the old one is drawn again.
+    fn set_config(&mut self, cfg: &Config) {
+        self.cfg = cfg.clone();
+        self.theme = Theme::new(cfg);
+        self.grid_drawn = None;
+        self.hud_drawn = None;
+        self.help_img = None;
+        self.toasts_drawn = None;
     }
 
     /// When the screen next needs a redraw without any input (animations, toast expiry).

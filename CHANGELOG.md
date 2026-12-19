@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Rust: settings window (egui), from the tray's *Settings…* or `vim_mouse --settings`.
+  Sliders, key fields and colour pickers for every setting, with checks for settings that
+  cannot work and warnings for a key used twice in one mode.
+- Rust: live config reload. Edits to the config file apply while vim_mouse runs, once it
+  is idle; a file that does not parse is ignored with a warning toast.
+- Rust: grid letters use DejaVu Sans ExtraLight instead of bold.
+- Rust: release builds are stripped of symbols (22 MB → 16.6 MB).
+
 - Rust version in `rust/`: same keys, grid (with nested zoom), free mode, HUD, ripples,
   help sheet, tray menu and config file, as one binary with no Python or Qt. Linux (X11)
   tested in a nested X server; Windows and macOS backends written and type-checked but not

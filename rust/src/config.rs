@@ -2,7 +2,7 @@
 //! Missing entries keep their defaults; a bad file falls back to the defaults.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -237,14 +237,20 @@ impl Config {
     /// Read the config file if there is one; warn and use defaults for anything unusable.
     pub fn load() -> Config {
         let path = config_path();
-        let cfg = match std::fs::read_to_string(&path) {
-            Ok(text) => Config::from_yaml(&text).unwrap_or_else(|e| {
-                eprintln!("vim_mouse: ignoring bad config {}: {e}", path.display());
-                Config::default()
-            }),
-            Err(_) => Config::default(),
-        };
-        cfg.validated()
+        Config::load_from(&path).unwrap_or_else(|e| {
+            eprintln!("vim_mouse: ignoring bad config {}: {e}", path.display());
+            Config::default().validated()
+        })
+    }
+
+    /// The config at `path`, validated; defaults if there is no file.
+    /// Err only when the file is there but cannot be read or parsed.
+    pub fn load_from(path: &Path) -> Result<Config, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Config::from_yaml(&text).map(Config::validated),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default().validated()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     pub fn from_yaml(text: &str) -> Result<Config, String> {
@@ -320,6 +326,20 @@ mod tests {
         let c = c.validated();
         assert_eq!(c.grid.keys, Grid::default().keys);
         assert_eq!(c.grid.subgrid_keys, "123456789");
+    }
+
+    #[test]
+    fn load_from_reports_bad_files_and_defaults_missing_ones() {
+        let dir = std::env::temp_dir().join(format!("vim_mouse_cfg_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.yaml");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(Config::load_from(&path).unwrap(), Config::default());
+        std::fs::write(&path, "free:\n  slow_factor: 0.1\n").unwrap();
+        assert_eq!(Config::load_from(&path).unwrap().free.slow_factor, 0.1);
+        std::fs::write(&path, "free: [not, a, map\n").unwrap();
+        assert!(Config::load_from(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

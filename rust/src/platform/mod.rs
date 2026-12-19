@@ -70,6 +70,8 @@ pub enum Event {
     SetEnabled(bool),
     /// Tray menu: "Key help".
     ToggleHelp,
+    /// Tray menu: "Settings…".
+    OpenSettings,
     /// Tray menu: "Quit".
     Quit,
 }

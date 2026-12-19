@@ -12,6 +12,7 @@ serde_norway = "0.9"
 tiny-skia = "0.11"
 ab_glyph = "0.2"
 ctrlc = "3"
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "clipboard"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["xinput", "xtest", "shape", "randr"] }
@@ -42,3 +43,4 @@ tray-icon = "0.21"
 [profile.release]
 opt-level = 3
 lto = "thin"
+strip = true

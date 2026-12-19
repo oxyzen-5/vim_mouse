@@ -31,11 +31,13 @@ mod controller;
 mod grid;
 mod keys;
 mod platform;
+mod reload;
 mod render;
+mod settings;
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: vim_mouse [--version] [--print-default-config] [--config-path] [--preview DIR]";
+const USAGE: &str = "usage: vim_mouse [--version] [--settings [TAB]] [--print-default-config] [--config-path] [--preview DIR]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,6 +49,15 @@ fn main() -> ExitCode {
         Some("--print-default-config") => {
             print!("{}", config::Config::default().to_yaml());
             return ExitCode::SUCCESS;
+        }
+        Some("--settings") => {
+            return match settings::run(args.get(1).map(String::as_str)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("vim_mouse: {e}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Some("--config-path") => {
             println!("{}", config::config_path().display());

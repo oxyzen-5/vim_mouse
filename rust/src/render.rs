@@ -19,6 +19,12 @@ use crate::keys::{norm, pretty};
 use crate::platform::{Point, Rect};
 
 static FONT_BYTES: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
+/// Extra-light weight, for the grid letters only.
+static GRID_FONT_BYTES: &[u8] = include_bytes!("../assets/DejaVuSans-ExtraLight.ttf");
+
+thread_local! {
+    static GRID_TEXT: Text = Text::with_font(GRID_FONT_BYTES);
+}
 
 // ---- colours ----------------------------------------------------------------------
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,7 +125,11 @@ pub struct Text {
 
 impl Text {
     pub fn new() -> Text {
-        let font = FontRef::try_from_slice(FONT_BYTES).expect("bundled font");
+        Text::with_font(FONT_BYTES)
+    }
+
+    fn with_font(bytes: &'static [u8]) -> Text {
+        let font = FontRef::try_from_slice(bytes).expect("bundled font");
         let upem = font.units_per_em().unwrap_or(2048.0);
         Text { font, upem, cache: RefCell::new(HashMap::new()) }
     }
@@ -366,13 +376,15 @@ pub fn draw_grid(g: &Grid, theme: &Theme, text: &Text, ratio: f32, cursor: Point
             let b = g.keys[c].to_uppercase().to_string();
             let (mx, my) = (x + cw / 2.0, y + ch / 2.0);
             match row_sel {
-                None => two_tone(&mut cv, text, px, mx, my, &a, &b, ink, ink),
+                None => two_tone(&mut cv, px, mx, my, &a, &b, ink, ink),
                 Some(sel) if sel == r => {
                     // only the second key matters now
-                    let (bx, by) = text.centred(&b, big, mx, my);
-                    cv.text(text, &b, big, bx, by, t.accent);
+                    GRID_TEXT.with(|text| {
+                        let (bx, by) = text.centred(&b, big, mx, my);
+                        cv.text(text, &b, big, bx, by, t.accent);
+                    });
                 }
-                Some(_) => two_tone(&mut cv, text, px, mx, my, &a, &b, faint, faint),
+                Some(_) => two_tone(&mut cv, px, mx, my, &a, &b, faint, faint),
             }
         }
     }
@@ -431,10 +443,12 @@ pub fn draw_grid(g: &Grid, theme: &Theme, text: &Text, ratio: f32, cursor: Point
 }
 
 #[allow(clippy::too_many_arguments)]
-fn two_tone(cv: &mut Canvas, text: &Text, px: f32, cx: f32, cy: f32, a: &str, b: &str, ink_a: Rgba, ink_b: Rgba) {
-    let (x, y) = text.centred(&format!("{a}{b}"), px, cx, cy);
-    cv.text(text, a, px, x, y, ink_a);
-    cv.text(text, b, px, x + text.width(a, px), y, ink_b);
+fn two_tone(cv: &mut Canvas, px: f32, cx: f32, cy: f32, a: &str, b: &str, ink_a: Rgba, ink_b: Rgba) {
+    GRID_TEXT.with(|text| {
+        let (x, y) = text.centred(&format!("{a}{b}"), px, cx, cy);
+        cv.text(text, a, px, x, y, ink_a);
+        cv.text(text, b, px, x + text.width(a, px), y, ink_b);
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
