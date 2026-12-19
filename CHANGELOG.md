@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.2 - 2026-12-19
 
 - Grid: the letters of a usual target stay on top. Its ring, and the outline and dot of
   the button snapped to, are drawn under them; before, a button in the middle of its
