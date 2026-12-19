@@ -17,6 +17,11 @@ use crate::render::{self, Text, Theme};
 const IDLE_WAIT: Duration = Duration::from_millis(100);
 /// Ripple animation frame interval.
 const FRAME: Duration = Duration::from_millis(16);
+/// The ring of letters around the number grid breathes white → green → white
+/// once per period, drawn in this many colour steps.
+const PULSE_PERIOD: Duration = Duration::from_millis(1600);
+const PULSE_STEPS: u32 = 12;
+const PULSE_STEP: Duration = Duration::from_millis(1600 / (2 * 12));
 
 pub fn run(cfg: Config) -> Result<(), String> {
     let quit = Arc::new(AtomicBool::new(false));
@@ -196,7 +201,10 @@ struct Presenter {
     text: Text,
     scale: f32,
     grid: Box<dyn Surface>,
-    grid_drawn: Option<u64>,
+    /// the grid version and pulse step last drawn
+    grid_drawn: Option<(u64, u32)>,
+    /// when the number grid opened: the ring around it breathes from then on
+    pulse_from: Option<Instant>,
     hud: Box<dyn Surface>,
     hud_drawn: Option<(Hud, (bool, bool))>,
     help: Box<dyn Surface>,
@@ -217,6 +225,7 @@ impl Presenter {
             scale: plat.ui_scale(),
             grid: plat.new_surface(),
             grid_drawn: None,
+            pulse_from: None,
             hud: plat.new_surface(),
             hud_drawn: None,
             help: plat.new_surface(),
@@ -244,7 +253,9 @@ impl Presenter {
         let ui = &ctl.ui;
         let ripple = ui.ripples.iter().map(|r| r.start).max().map(|_| Instant::now() + FRAME);
         let toast = ui.toasts.iter().map(|t| t.until).min();
-        [ripple, toast].into_iter().flatten().min()
+        // the ring around the number grid breathes: redraw at its next step
+        let pulse = (ctl.grid.visible && ctl.grid.cell.is_some()).then(|| Instant::now() + PULSE_STEP);
+        [ripple, toast, pulse].into_iter().flatten().min()
     }
 
     fn monitor_at(plat: &dyn Platform, p: (i32, i32)) -> Rect {
@@ -253,28 +264,41 @@ impl Presenter {
     }
 
     fn update(&mut self, ctl: &Controller, plat: &mut dyn Platform, now: Instant) {
-        self.update_grid(ctl, plat);
+        self.update_grid(ctl, plat, now);
         self.update_hud(ctl, plat);
         self.update_help(ctl, plat);
         self.update_toasts(ctl, plat);
         self.update_ripples(ctl, plat, now);
     }
 
-    fn update_grid(&mut self, ctl: &Controller, plat: &mut dyn Platform) {
+    fn update_grid(&mut self, ctl: &Controller, plat: &mut dyn Platform, now: Instant) {
         let g = &ctl.grid;
         if !g.visible {
             if self.grid_drawn.take().is_some() {
                 self.grid.hide();
             }
+            self.pulse_from = None;
             return;
         }
-        if self.grid_drawn == Some(g.version) {
+        // breathing: 0 (white) to 1 (green) and back, in PULSE_STEPS steps, from
+        // white when the number grid opens; only a new step is drawn
+        let step = if g.cell.is_some() {
+            let from = *self.pulse_from.get_or_insert(now);
+            let phase = now.duration_since(from).as_secs_f32() / PULSE_PERIOD.as_secs_f32();
+            let v = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+            (v * PULSE_STEPS as f32).round() as u32
+        } else {
+            self.pulse_from = None;
+            0
+        };
+        if self.grid_drawn == Some((g.version, step)) {
             return;
         }
         let ratio = plat.pixel_ratio(g.screen);
-        let img = render::draw_grid(g, &self.theme, &self.text, ratio, plat.cursor());
+        let pulse = step as f32 / PULSE_STEPS as f32;
+        let img = render::draw_grid(g, &self.theme, &self.text, ratio, plat.cursor(), pulse);
         self.grid.show(g.screen, &img);
-        self.grid_drawn = Some(g.version);
+        self.grid_drawn = Some((g.version, step));
     }
 
     fn update_hud(&mut self, ctl: &Controller, plat: &mut dyn Platform) {

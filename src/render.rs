@@ -19,14 +19,22 @@ use crate::keys::{norm, pretty};
 use crate::platform::{Point, Rect};
 
 static FONT_BYTES: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
-/// Extra-light weight, for the grid letters only.
-static GRID_FONT_BYTES: &[u8] = include_bytes!("../assets/DejaVuSans-ExtraLight.ttf");
+/// Liberation Serif (metrics of Times New Roman, SIL OFL), for what is drawn on
+/// the grid: its letters and the 3x3 digits.
+static GRID_FONT_BYTES: &[u8] = include_bytes!("../assets/LiberationSerif-Regular.ttf");
 
 thread_local! {
     static GRID_TEXT: Text = Text::with_font(GRID_FONT_BYTES);
 }
 
 // ---- colours ----------------------------------------------------------------------
+/// `a` blended towards `b` by `t` (0 to 1).
+fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Rgba(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), m(a.3, b.3))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
 
@@ -40,6 +48,9 @@ impl Rgba {
 }
 
 const WHITE: Rgba = Rgba(255, 255, 255, 255);
+/// Letters on the cells around the 3x3 panel breathe between white and this bright
+/// green, so they mark where it is.
+const AROUND: Rgba = Rgba(60, 255, 110, 255);
 
 /// "#rgb", "#rrggbb", "#aarrggbb" (Qt order) or a few colour names.
 pub fn parse_color(s: &str) -> Option<Rgba> {
@@ -80,6 +91,9 @@ pub struct Theme {
     pub panel: Rgba,
     pub line: Rgba,
     pub label_scale: f64,
+    /// Edge around grid letters: its colour (contrasting with `ink`) and width; 0 = none.
+    pub halo: Rgba,
+    pub outline: f32,
 }
 
 impl Theme {
@@ -101,6 +115,8 @@ impl Theme {
             panel: if dark { Rgba(22, 22, 26, 232) } else { Rgba(250, 250, 252, 240) },
             line: if dark { Rgba(255, 255, 255, 26) } else { Rgba(0, 0, 0, 30) },
             label_scale,
+            halo: if dark { Rgba(0, 0, 0, 255) } else { Rgba(255, 255, 255, 255) },
+            outline: if t.label_outline.is_finite() { t.label_outline.clamp(0.0, 8.0) as f32 } else { d.label_outline as f32 },
         }
     }
 
@@ -309,24 +325,38 @@ impl Canvas {
         }
     }
 
+    /// Make a shape (in units) fully transparent again: the screen shows as is.
+    pub fn clear(&mut self, path: Option<Path>) {
+        if let Some(path) = path {
+            let mut p = Paint::default();
+            p.anti_alias = true;
+            p.blend_mode = tiny_skia::BlendMode::Clear;
+            self.pm.fill_path(&path, &p, FillRule::Winding, self.ts, None);
+        }
+    }
+
     /// Text filled in one colour, baseline at (x, y).
     pub fn text(&mut self, t: &Text, s: &str, px: f32, x: f32, y: f32, c: Rgba) {
         self.fill(t.path(s, px, x, y), c);
     }
 
-    /// Text with a dark outline, so it reads on any background.
-    pub fn outlined_text(&mut self, t: &Text, s: &str, px: f32, x: f32, y: f32, fill: Rgba, outline: f32) {
+    /// Text over an edge of `halo` colour, `width` px wide; plain text for width 0.
+    #[allow(clippy::too_many_arguments)]
+    pub fn haloed_text(&mut self, t: &Text, s: &str, px: f32, x: f32, y: f32, fill: Rgba, halo: Rgba, width: f32) {
         let path = t.path(s, px, x, y);
-        let stroke = Stroke { width: outline, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
-        self.stroke_with(path.clone(), Rgba(0, 0, 0, 200), stroke);
+        if width > 0.0 {
+            let stroke = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+            self.stroke_with(path.clone(), halo, stroke);
+        }
         self.fill(path, fill);
     }
 }
 
 // ---- grid ---------------------------------------------------------------------------
 /// The full-screen grid for `g.screen`. `cursor` is where a drag line ends
-/// when there is no target yet.
-pub fn draw_grid(g: &Grid, theme: &Theme, text: &Text, ratio: f32, cursor: Point) -> Pixmap {
+/// when there is no target yet. Grid text uses the grid font (`GRID_TEXT`), not `_text`.
+/// `pulse` (0 to 1) blends the letters around the 3x3 panel from white to green.
+pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Point, pulse: f32) -> Pixmap {
     let t = theme;
     let (w, h) = (g.screen.w as f32, g.screen.h as f32);
     let mut cv = Canvas::new(w, h, ratio);
@@ -356,6 +386,9 @@ pub fn draw_grid(g: &Grid, theme: &Theme, text: &Text, ratio: f32, cursor: Point
 
     let faint = t.ink.alpha(38.0);
     let ink = t.ink.alpha(245.0);
+    // the edge fades with its letters: faint rows get a faint edge, not dark smudges
+    let edge = |fill: Rgba| t.halo.alpha(fill.3 as f64 * 0.85);
+    let around = mix(ink, AROUND, pulse);
     // keep labels out from under the 3x3 panel so the page behind it stays clear
     let clear = g.cell.map(|_| {
         let s = g.sub_rect();
@@ -367,26 +400,39 @@ pub fn draw_grid(g: &Grid, theme: &Theme, text: &Text, ratio: f32, cursor: Point
                 continue;
             }
             let (x, y) = (c as f32 * cw, r as f32 * ch);
-            if let Some((sx, sy, sw, sh)) = clear {
-                if x < sx + sw && sx < x + cw && y < sy + sh && sy < y + ch {
-                    continue;
-                }
+            let hits = |(sx, sy, sw, sh): (f32, f32, f32, f32)| x < sx + sw && sx < x + cw && y < sy + sh && sy < y + ch;
+            if clear.is_some_and(hits) {
+                continue;
             }
+            // the ring of cells just around the 3x3 panel: faded green, so the eye finds it
+            let near = clear.is_some_and(|(sx, sy, sw, sh)| hits((sx - cw, sy - ch, sw + 2.0 * cw, sh + 2.0 * ch)));
             let a = g.keys[r].to_uppercase().to_string();
             let b = g.keys[c].to_uppercase().to_string();
             let (mx, my) = (x + cw / 2.0, y + ch / 2.0);
             match row_sel {
-                None => two_tone(&mut cv, px, mx, my, &a, &b, ink, ink),
+                None if near => two_tone(&mut cv, px, mx, my, &a, &b, around, edge(around), t.outline),
+                None => two_tone(&mut cv, px, mx, my, &a, &b, ink, edge(ink), t.outline),
                 Some(sel) if sel == r => {
                     // only the second key matters now
                     GRID_TEXT.with(|text| {
                         let (bx, by) = text.centred(&b, big, mx, my);
-                        cv.text(text, &b, big, bx, by, t.accent);
+                        cv.haloed_text(text, &b, big, bx, by, t.accent, edge(t.accent), t.outline);
                     });
                 }
-                Some(_) => two_tone(&mut cv, px, mx, my, &a, &b, faint, faint),
+                Some(_) => two_tone(&mut cv, px, mx, my, &a, &b, faint, edge(faint), t.outline),
             }
         }
+    }
+
+    if let Some((sx, sy, sw, sh)) = clear {
+        // the cells left blank around the 3x3 panel (between it and the green ring):
+        // no dim and no lines, the screen shows through untouched
+        let c0 = (sx / cw).floor().max(0.0);
+        let r0 = (sy / ch).floor().max(0.0);
+        let c1 = ((sx + sw) / cw).ceil().min(g.cols as f32);
+        let r1 = ((sy + sh) / ch).ceil().min(g.rows as f32);
+        // rounded like the panel inside it
+        cv.clear(rounded_rect(c0 * cw, r0 * ch, (c1 - c0) * cw, (r1 - r0) * ch, 12.0));
     }
 
     if let Some((r, c)) = g.cell {
@@ -400,13 +446,13 @@ pub fn draw_grid(g: &Grid, theme: &Theme, text: &Text, ratio: f32, cursor: Point
         let sr = FRect { x: (s.x as f32 - ox) as f64, y: (s.y as f32 - oy) as f64, w: s.w as f64, h: s.h as f64 };
         let mark = if g.drag_from.is_some() { t.drag } else { t.accent };
         let (sx, sy, sw) = (sr.x as f32, sr.y as f32, sr.w as f32);
-        // see-through 3x3 panel: hairlines only (dark + light, both faint), nothing hidden
-        cv.fill(rounded_rect(sx, sy, sw, sw, 8.0), t.tint.alpha(40.0));
-        cv.stroke(rounded_rect(sx, sy, sw, sw, 8.0), Rgba(0, 0, 0, 70), 2.0);
-        cv.stroke(rounded_rect(sx, sy, sw, sw, 8.0), Rgba(255, 255, 255, 120), 1.0);
+        // see-through 3x3 panel: hairlines only (dark + light, both faint), nothing hidden;
+        // no fill of its own, so the screen under it stays as dim as the rest of the grid
+        cv.stroke(rounded_rect(sx, sy, sw, sw, 8.0), Rgba(0, 0, 0, 40), 2.0);
+        cv.stroke(rounded_rect(sx, sy, sw, sw, 8.0), Rgba(255, 255, 255, 70), 1.0);
         let step = sw / 3.0;
         for k in [1.0, 2.0] {
-            for (col, wd) in [(Rgba(0, 0, 0, 50), 2.0), (Rgba(255, 255, 255, 80), 1.0)] {
+            for (col, wd) in [(Rgba(0, 0, 0, 30), 2.0), (Rgba(255, 255, 255, 45), 1.0)] {
                 cv.stroke(line(sx + k * step, sy + 3.0, sx + k * step, sy + sw - 3.0), col, wd);
                 cv.stroke(line(sx + 3.0, sy + k * step, sx + sw - 3.0, sy + k * step), col, wd);
             }
@@ -419,8 +465,9 @@ pub fn draw_grid(g: &Grid, theme: &Theme, text: &Text, ratio: f32, cursor: Point
             }
             let (bx, by) = Grid::sub_box(sr, i).center();
             // the digit sits on its landing point: the pointer goes to its centre
-            let fill = if first == Some(i) { mark } else { WHITE };
-            digit(&mut cv, text, &g.sub_keys[i], bx as f32, by as f32, 9.0_f32.max(step * 0.42), 3.0, fill);
+            let picked = first == Some(i);
+            let fill = if picked { mark } else { WHITE };
+            digit(&mut cv, &g.sub_keys[i], bx as f32, by as f32, 9.0_f32.max(step * 0.42), 3.0, fill, picked);
         }
         // deeper levels: each picked box is split again into a finer 3x3 (same digit layout)
         for depth in 1..=g.subs.len() {
@@ -429,7 +476,7 @@ pub fn draw_grid(g: &Grid, theme: &Theme, text: &Text, ratio: f32, cursor: Point
             }
             let r = g.sub_region(depth);
             let local = FRect { x: r.x - ox as f64, y: r.y - oy as f64, w: r.w, h: r.h };
-            draw_zoom(&mut cv, text, g, local, g.subs.get(depth).copied(), mark);
+            draw_zoom(&mut cv, g, local, g.subs.get(depth).copied(), mark);
         }
     }
 
@@ -443,28 +490,33 @@ pub fn draw_grid(g: &Grid, theme: &Theme, text: &Text, ratio: f32, cursor: Point
 }
 
 #[allow(clippy::too_many_arguments)]
-fn two_tone(cv: &mut Canvas, px: f32, cx: f32, cy: f32, a: &str, b: &str, ink_a: Rgba, ink_b: Rgba) {
+fn two_tone(cv: &mut Canvas, px: f32, cx: f32, cy: f32, a: &str, b: &str, ink: Rgba, halo: Rgba, width: f32) {
     GRID_TEXT.with(|text| {
         let (x, y) = text.centred(&format!("{a}{b}"), px, cx, cy);
-        cv.text(text, a, px, x, y, ink_a);
-        cv.text(text, b, px, x + text.width(a, px), y, ink_b);
+        cv.haloed_text(text, &format!("{a}{b}"), px, x, y, ink, halo, width);
     });
 }
 
 #[allow(clippy::too_many_arguments)]
-fn digit(cv: &mut Canvas, text: &Text, label: &str, cx: f32, cy: f32, px: f32, outline: f32, fill: Rgba) {
+/// A 3x3 digit, in the grid font. See-through so the page shows under the
+/// panel; the picked one is drawn solid.
+#[allow(clippy::too_many_arguments)]
+fn digit(cv: &mut Canvas, label: &str, cx: f32, cy: f32, px: f32, outline: f32, fill: Rgba, picked: bool) {
     let px = px.max(6.0).floor();
-    let (x, y) = text.centred(label, px, cx, cy);
-    cv.outlined_text(text, label, px, x, y, fill, outline);
+    let (fill, halo) = if picked { (fill, Rgba(0, 0, 0, 200)) } else { (fill.alpha(170.0), Rgba(0, 0, 0, 110)) };
+    GRID_TEXT.with(|text| {
+        let (x, y) = text.centred(label, px, cx, cy);
+        cv.haloed_text(text, label, px, x, y, fill, halo, outline);
+    });
 }
 
 /// A finer 3x3 inside the picked box r: thin lines and a small digit on each
 /// landing point (lines only once the boxes are too small for digits).
-fn draw_zoom(cv: &mut Canvas, text: &Text, g: &Grid, r: FRect, chosen: Option<usize>, mark: Rgba) {
+fn draw_zoom(cv: &mut Canvas, g: &Grid, r: FRect, chosen: Option<usize>, mark: Rgba) {
     let (x, y, w) = (r.x as f32, r.y as f32, r.w as f32);
     let step = w / 3.0;
     for k in [1.0, 2.0] {
-        for (col, wd) in [(Rgba(0, 0, 0, 50), 2.0), (Rgba(255, 255, 255, 90), 1.0)] {
+        for (col, wd) in [(Rgba(0, 0, 0, 30), 2.0), (Rgba(255, 255, 255, 50), 1.0)] {
             cv.stroke(line(x + k * step, y, x + k * step, y + w), col, wd);
             cv.stroke(line(x, y + k * step, x + w, y + k * step), col, wd);
         }
@@ -474,8 +526,9 @@ fn draw_zoom(cv: &mut Canvas, text: &Text, g: &Grid, r: FRect, chosen: Option<us
     }
     for i in 0..9 {
         let (bx, by) = Grid::sub_box(r, i).center();
-        let fill = if chosen == Some(i) { mark } else { WHITE };
-        digit(cv, text, &g.sub_keys[i], bx as f32, by as f32, step * 0.85, 1.6, fill);
+        let picked = chosen == Some(i);
+        let fill = if picked { mark } else { WHITE };
+        digit(cv, &g.sub_keys[i], bx as f32, by as f32, step * 0.85, 1.6, fill, picked);
     }
 }
 
@@ -714,21 +767,68 @@ mod tests {
             cfg.theme.style = style.into();
             let theme = Theme::new(&cfg);
             let mut g = grid(&cfg);
-            let all = draw_grid(&g, &theme, &text, 1.0, (0, 0));
+            let all = draw_grid(&g, &theme, &text, 1.0, (0, 0), 1.0);
             assert_eq!((all.width(), all.height()), (1280, 720));
             g.type_key('b');
-            draw_grid(&g, &theme, &text, 1.0, (0, 0));
+            draw_grid(&g, &theme, &text, 1.0, (0, 0), 1.0);
             g.type_key('c');
-            draw_grid(&g, &theme, &text, 1.0, (0, 0));
+            draw_grid(&g, &theme, &text, 1.0, (0, 0), 1.0);
             for i in [4, 5, 0, 8] {
                 g.select_sub(i);
-                draw_grid(&g, &theme, &text, 2.0, (0, 0)); // zoomed, Retina-sized
+                draw_grid(&g, &theme, &text, 2.0, (0, 0), 1.0); // zoomed, Retina-sized
             }
             g.drag_from = Some((5, 5));
-            draw_grid(&g, &theme, &text, 1.0, (0, 0));
+            draw_grid(&g, &theme, &text, 1.0, (0, 0), 1.0);
             g.reset();
-            draw_grid(&g, &theme, &text, 1.0, (300, 300)); // drag line to the pointer
+            draw_grid(&g, &theme, &text, 1.0, (300, 300), 1.0); // drag line to the pointer
         }
+    }
+
+    #[test]
+    fn letter_outline_draws_a_dark_edge_and_0_turns_it_off() {
+        let text = Text::new();
+        let dark_px = |outline: f64| {
+            let cfg = Config { theme: crate::config::Theme { dim: 0.0, label_outline: outline, ..Default::default() }, ..Default::default() };
+            let pm = draw_grid(&grid(&cfg), &Theme::new(&cfg), &text, 1.0, (0, 0), 1.0);
+            pm.pixels().iter().filter(|p| p.alpha() > 120 && p.demultiply().red() < 60).count()
+        };
+        assert_eq!(dark_px(0.0), 0, "no edge when off");
+        let (thin, thick) = (dark_px(2.0), dark_px(5.0));
+        assert!(thin > 5_000 && thick > thin, "{thin} {thick}");
+        // out-of-range values are clamped
+        let mut cfg = Config::default();
+        cfg.theme.label_outline = 99.0;
+        assert_eq!(Theme::new(&cfg).outline, 8.0);
+        cfg.theme.label_outline = -1.0;
+        assert_eq!(Theme::new(&cfg).outline, 0.0);
+    }
+
+    #[test]
+    fn ring_around_the_3x3_breathes_from_white_to_green() {
+        assert_eq!(mix(WHITE, AROUND, 0.0), WHITE);
+        assert_eq!(mix(WHITE, AROUND, 1.0), AROUND);
+        assert_eq!(mix(Rgba(0, 0, 0, 0), Rgba(200, 100, 50, 255), 0.5), Rgba(100, 50, 25, 128));
+        let cfg = Config { theme: crate::config::Theme { dim: 0.0, label_outline: 0.0, ..Default::default() }, ..Default::default() };
+        let text = Text::new();
+        let mut g = grid(&cfg);
+        g.type_key('m');
+        g.type_key('m'); // the number grid is up, in the middle of the screen
+        let green = |pm: &Pixmap| pm.pixels().iter().filter(|p| { let c = p.demultiply(); c.alpha() > 200 && c.green() > 200 && c.red() < 120 }).count();
+        let theme = Theme::new(&cfg);
+        let white = draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0);
+        let lit = draw_grid(&g, &theme, &text, 1.0, (0, 0), 1.0);
+        assert_eq!(green(&white), 0, "at rest the ring is white");
+        assert!(green(&lit) > 200, "{}", green(&lit));
+        // the space between the ring and the panel is fully transparent (no dim)...
+        let dimmed = Config { theme: crate::config::Theme { dim: 0.5, ..Default::default() }, ..Default::default() };
+        let pm = draw_grid(&g, &Theme::new(&dimmed), &text, 1.0, (0, 0), 0.0);
+        let s = g.sub_rect();
+        let (ox, oy) = (g.screen.x, g.screen.y);
+        let gap = pm.pixel((s.x - ox - 6) as u32, (s.y - oy + s.h / 2) as u32).unwrap();
+        assert_eq!(gap.alpha(), 0, "gap left of the panel");
+        // ...while the rest of the screen keeps its dim, and the panel its lines
+        assert!(pm.pixel(5, 5).unwrap().alpha() > 100);
+        assert!(painted(&pm) > 20_000);
     }
 
     #[test]
@@ -736,7 +836,7 @@ mod tests {
         let cfg = Config { theme: crate::config::Theme { dim: 0.0, ..Default::default() }, ..Default::default() };
         let text = Text::new();
         let g = grid(&cfg);
-        let pm = draw_grid(&g, &Theme::new(&cfg), &text, 1.0, (0, 0));
+        let pm = draw_grid(&g, &Theme::new(&cfg), &text, 1.0, (0, 0), 1.0);
         // grid lines plus 676 two-letter labels: a good share of pixels has ink
         assert!(painted(&pm) > 20_000, "{}", painted(&pm));
     }

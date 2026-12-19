@@ -107,7 +107,8 @@ All keys pass through to your apps until you tap a hotkey on its own
 - **Help sheet**: press `?` in grid or free mode (or "Key help" in the tray menu) for every
   key, including any you remapped. `?` or Esc closes it.
 - **Themes**: the `theme` section of the config sets `style` (dark / light), the colours,
-  how much the grid dims the screen, label size, and turns the HUD and ripples on or off.
+  how much the grid dims the screen, label size, the dark edge around grid letters
+  (`label_outline`, so they read over busy or light pages), and turns the HUD and ripples on or off.
 
 ## Known limits
 
@@ -197,4 +198,4 @@ CARGO_TARGET_DIR=target-mac cargo check --target x86_64-apple-darwin
 | `src/platform/` | One backend per OS: `x11.rs`, `windows.rs`, `macos.rs` |
 | `config.example.yaml` | Every setting with its default |
 | `CHANGELOG.md` | What changed in each version |
-| `assets/` | DejaVu Sans Bold for all text, DejaVu Sans ExtraLight for the grid letters (Bitstream Vera licence); `icon.png`, the tray icon at 256 px for this README (drawn by `src/platform/icon.rs`) |
+| `assets/` | DejaVu Sans Bold for the HUD, toasts and help sheet (Bitstream Vera licence); Liberation Serif, a free font with the metrics of Times New Roman, for the grid letters and 3x3 digits (SIL OFL); `icon.png`, the tray icon at 256 px for this README (drawn by `src/platform/icon.rs`) |

@@ -108,6 +108,9 @@ pub struct Theme {
     pub dim: f64,
     /// Grid label scale.
     pub label_size: f64,
+    /// Width in px of the edge around grid letters (dark in the dark style), so
+    /// they read over busy pages; 0 = none.
+    pub label_outline: f64,
     /// Pointer glide to grid targets; 0 = jump.
     pub animate_ms: u64,
     /// Ring and status chip at the pointer in free mode.
@@ -199,6 +202,7 @@ impl Default for Theme {
             warn: s("#e04848"),
             dim: 0.3,
             label_size: 1.0,
+            label_outline: 3.0,
             animate_ms: 80,
             hud: true,
             ripples: true,

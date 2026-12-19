@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The 3x3 panel is lighter: it no longer darkens the screen under it, its lines are fainter
+  and its digits see-through (the picked digit stays solid). The blank cells around it are
+  fully transparent, in a rounded box, and the letters on the ring of cells around that
+  breathe from white to bright green, so the eye finds the panel.
+- Grid letters get an edge in a contrasting colour (`theme.label_outline`, 3 px; 0 = off,
+  also in the settings window), so pairs such as SC / SG or SO / SQ stay readable over
+  text, light pages and patterns. Letters in faded rows get a faded edge.
+- Grid letters and 3x3 digits use Liberation Serif, a free (SIL OFL) font with the metrics
+  of Times New Roman, which cannot be bundled. The HUD, toasts and help sheet stay DejaVu
+  Sans.
 - Release builds: pushing a `vX.Y.Z` tag runs GitHub Actions, which tests, builds Linux,
   Windows and macOS (universal) binaries, and publishes them in a GitHub release with
   `SHA256SUMS` and that version's CHANGELOG section as the notes.

@@ -420,6 +420,7 @@ fn theme(ui: &mut egui::Ui, cfg: &mut Config) {
     heading(ui, "Grid");
     num(ui, "Dim", "How much the grid darkens (light style: whitens) the screen", &mut t.dim, 0.0..=1.0, "", false);
     num(ui, "Letter size", "", &mut t.label_size, 0.5..=2.0, "×", false);
+    num(ui, "Letter outline", "Edge around grid letters so they read over busy pages; 0 = none", &mut t.label_outline, 0.0..=8.0, " px", false);
     ms(ui, "Pointer glide", "Glide to grid targets; 0 = jump", &mut t.animate_ms, 500);
 
     heading(ui, "Extras");
