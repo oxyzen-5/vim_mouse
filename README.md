@@ -1,9 +1,11 @@
 # vim_mouse
 
-Control the mouse from the keyboard on Linux (X11), Windows and macOS, in the style of
-[Mouseless](https://mouseless.click): a grid overlay for jumping anywhere, and a
-free mode for smooth movement, clicks, drags and scrolling. One self-contained Rust
-binary per platform.
+Control the mouse from the keyboard on Linux (X11), Windows and macOS: a grid overlay
+for jumping anywhere, and a free mode for smooth movement, clicks, drags and scrolling.
+One self-contained Rust binary per platform.
+
+Inspired by keyboard-driven tools such as keynav, warpd and Mouseless; vim_mouse is
+independent and not affiliated with any of them.
 
 (Up to v1.1.0 vim_mouse was a Python / Qt app; it is in the git history.)
 

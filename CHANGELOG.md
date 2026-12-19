@@ -74,4 +74,4 @@
 
 ## v1.0.0
 
-- First version: Mouseless-style grid and free mode for Linux X11 and Windows.
+- First version: keyboard grid and free mode for Linux X11 and Windows.
