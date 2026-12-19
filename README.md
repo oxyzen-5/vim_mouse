@@ -101,7 +101,7 @@ All keys pass through to your apps until you tap a hotkey on its own
   two digits is a digit or two away. With the default 96 px panel the steps are 32, 11
   and 4 px; at the deepest level a digit replaces the last pick.
 - **Usual targets**: the cells you pick most in the focused app (up to 5,
-  `grid.hot_spots`, 0 = off) get a yellow ring, a yellow label and a rank number, before
+  `grid.hot_spots`, 0 = off) get a yellow ring and a yellow label, before
   you type a key; after the row key only the ones in that row stay ringed. A ringed cell's
   two keys put the pointer on the exact point you usually pick there (the one you pick
   more, if the cell holds two), not the cell's centre; digits still refine from the

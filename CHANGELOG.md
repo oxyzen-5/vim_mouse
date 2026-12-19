@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Grid: usual targets lose their rank number badge; the yellow ring and yellow label
+  mark them. The number did nothing when typed.
+
 ## v1.3.0 - 2026-12-19
 
 - Free mode: hold `w` together with `a` to go slower still, at half of `a`'s speed

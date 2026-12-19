@@ -52,7 +52,7 @@ pub struct Grid {
     pub drag_from: Option<Point>,
     /// Numbered past actions, while the history key is browsing them.
     pub marks: Vec<Mark>,
-    /// Your usual targets on this screen, most picked first: ringed and numbered.
+    /// Your usual targets on this screen, most picked first: ringed.
     pub hot: Vec<(usize, usize)>,
     /// For each of `hot`: the exact point you usually pick in that cell, where its
     /// two keys land instead of the cell's centre.

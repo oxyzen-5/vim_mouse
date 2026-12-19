@@ -444,7 +444,9 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
     }
 
     for (r, c) in g.hot.iter().copied() {
-        let Some(rank) = hot_rank(r, c) else { continue };
+        if hot_rank(r, c).is_none() {
+            continue;
+        }
         let (x, y) = (c as f32 * cw, r as f32 * ch);
         cv.stroke(rounded_rect(x + 1.5, y + 1.5, cw - 3.0, ch - 3.0, 4.0), t.accent, 2.0);
         // the button or link the accessibility tree found there, which the keys land on
@@ -455,17 +457,6 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
             cv.stroke(outline, t.accent, 1.5);
             cv.fill(PathBuilder::from_circle(ex + el.w as f32 / 2.0, ey + el.h as f32 / 2.0, 2.5), t.accent);
         }
-        // rank badge in the top right corner, clear of the centred label
-        let br = (ch * 0.26).clamp(5.0, 9.0);
-        let (bx, by) = (x + cw - br - 1.5, y + br + 1.5);
-        cv.fill(PathBuilder::from_circle(bx, by, br + 1.0), Rgba(0, 0, 0, 160));
-        cv.fill(PathBuilder::from_circle(bx, by, br), t.accent);
-        GRID_TEXT.with(|text| {
-            let label = (rank + 1).to_string();
-            let size = (br * 1.5).floor();
-            let (lx, ly) = text.centred(&label, size, bx, by);
-            cv.text(text, &label, size, lx, ly, Rgba(0, 0, 0, 255));
-        });
     }
 
     if let Some((sx, sy, sw, sh)) = clear {
@@ -915,6 +906,8 @@ mod tests {
         assert!(!edge(&g));
         g.set_hot(vec![((3, 5), (260, 100))]);
         assert!(edge(&g));
+        // no rank badge in its top right corner (it was there up to v1.3.0)
+        assert!(!accent(&draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0), 287, 92));
         g.type_key('d'); // its row
         assert!(edge(&g));
         g.reset();
