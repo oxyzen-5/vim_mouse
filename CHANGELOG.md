@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.1 - 2026-12-19
 
 - Grid: usual targets lose their rank number badge; the yellow ring and yellow label
   mark them. The number did nothing when typed.
