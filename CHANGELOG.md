@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Windows: no console window next to the tray icon (it is built as a windowed app); run
+  from a terminal it still prints there. Settings and demo windows open in front on every
+  platform.
+
+- Demo: tray → *Demo…* or `vim_mouse --demo`, nine hands-on lessons with targets that
+  react only when the move worked, written with the user's own keys. Opens by itself on
+  first launch (remembered in `state.yaml` next to the config).
+- Settings stay put across upgrades and reinstalls (config folder, not the install folder);
+  the settings window keeps the previous file as `config.yaml.bak` on each save.
+
+- Dot repeat: in grid mode, `.` before a pick replays the last grid action (click with its
+  click count, right click, drag or move-only) on the grid as it is now, so it hits the same
+  cell on whichever monitor the grid is on. A count first (`3 .`) runs it that many times.
+  Esc stops a replay. The key is `grid.repeat` in the config and the settings window.
+
 - Python version retired: `vim_mouse.py`, its tests, `requirements.txt` and `archive/` are
   removed (they stay in the git history). The Rust code moved from `rust/` to the repo root.
 - Windows and macOS tray menus gain *Settings…* too.

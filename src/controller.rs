@@ -133,7 +133,40 @@ enum Step {
     Move(i32, i32),
     Wait(u64),
     FinishDrop,
+    // replay only
+    Click(Button),
+    Button(Button, bool),
+    /// Let the keyboard go before a right click (a context menu grabs it as it opens).
+    Ungrab,
+    EndReplay,
 }
+
+/// A grid pick as its keys would make it: the cell and the 3x3 digits after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pick {
+    pub cell: (usize, usize),
+    pub subs: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActionKind {
+    /// Left click, pressed this many times (2 = double click).
+    Click(u32),
+    Right,
+    /// A drag from the action's pick to this one (None: dropped where it started).
+    Drag(Option<Pick>),
+    MoveOnly,
+}
+
+/// The last finished grid action, for the repeat key. `pick` None = where the pointer was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Action {
+    pub pick: Option<Pick>,
+    pub kind: ActionKind,
+}
+
+/// Most times one repeat may run.
+pub const MAX_COUNT: u32 = 99;
 
 /// Grid jumps and drags move in steps this far apart.
 pub const STEP_MS: u64 = 10;
@@ -161,6 +194,7 @@ pub struct Controller {
     g_drag_mod: String,
     g_move_only: String,
     g_next_mon: String,
+    g_repeat: String,
     g_sub_keys: Vec<String>,
     tap_keys: HashSet<String>,
     f_dir: HashMap<String, (f64, f64)>,
@@ -179,6 +213,15 @@ pub struct Controller {
     post_deadline: Option<Instant>,
     motion: VecDeque<Step>,
     motion_deadline: Option<Instant>,
+    /// Last finished grid action, replayed by the repeat key.
+    pub last: Option<Action>,
+    /// Digits typed before a pick: how many times the repeat key runs.
+    pub count: u32,
+    pub replaying: bool,
+    /// The replay holds the left button down (a drag).
+    replay_button: bool,
+    /// Where the current grid drag started.
+    drag_pick: Option<Pick>,
 
     // free state
     pub vel: [f64; 2],
@@ -223,6 +266,7 @@ impl Controller {
             g_drag_mod: norm(&g.drag_modifier),
             g_move_only: norm(&g.move_only),
             g_next_mon: norm(&g.next_monitor),
+            g_repeat: norm(&g.repeat),
             g_sub_keys: g.subgrid_keys.chars().map(|c| norm(&c.to_string())).collect(),
             tap_keys,
             f_dir: [
@@ -256,6 +300,11 @@ impl Controller {
             post_deadline: None,
             motion: VecDeque::new(),
             motion_deadline: None,
+            last: None,
+            count: 0,
+            replaying: false,
+            replay_button: false,
+            drag_pick: None,
             vel: [0.0; 2],
             move_acc: [0.0; 2],
             scroll_acc: [0.0; 2],
@@ -347,6 +396,9 @@ impl Controller {
     }
 
     fn on_tap(&mut self, kid: &str, io: &mut dyn Io) {
+        if self.replaying {
+            return; // only Esc acts during a replay
+        }
         if self.hk_toggle.as_deref() == Some(kid) {
             match self.mode {
                 Mode::Idle => self.enter_grid(io),
@@ -371,6 +423,9 @@ impl Controller {
                 if kid == self.g_next_mon {
                     self.next_monitor(io);
                 } else if kid == self.g_move_only && !self.dragging {
+                    if let Some(pick) = self.current_pick() {
+                        self.last = Some(Action { pick: Some(pick), kind: ActionKind::MoveOnly });
+                    }
                     self.end_grid(false, io);
                 } else if kid == self.hk_free && !self.dropping {
                     if self.dragging {
@@ -399,6 +454,7 @@ impl Controller {
             return;
         }
         self.mode = Mode::Grid;
+        self.count = 0;
         let here = io.cursor();
         self.saved_pos = Some(here);
         let screens = io.monitors();
@@ -418,6 +474,12 @@ impl Controller {
     }
 
     fn grid_press(&mut self, kid: &str, repeat: bool, io: &mut dyn Io) {
+        if self.replaying {
+            if kid == self.g_cancel && !repeat {
+                self.stop_replay(io);
+            }
+            return;
+        }
         if repeat || self.dropping {
             return;
         }
@@ -437,6 +499,24 @@ impl Controller {
             }
             return;
         }
+        // before a pick: digits are a count, the repeat key replays the last action
+        let picking = self.grid.prefix.is_some() || self.grid.cell.is_some() || self.dragging;
+        if !picking {
+            if kid == self.g_repeat {
+                let n = self.count.max(1);
+                self.count = 0;
+                self.replay(n, io);
+                return;
+            }
+            if let Some(d) = kid.parse::<u32>().ok().filter(|_| kid.len() == 1) {
+                if self.count > 0 || d > 0 {
+                    self.count = (self.count * 10 + d).min(MAX_COUNT);
+                    self.ui.toast(&format!("{} ×  ·  {} repeats the last action", self.count, self.cfg.grid.repeat), Kind::Grid, 1500, self.now);
+                }
+                return;
+            }
+        }
+        self.count = 0;
         if kid == self.g_cancel {
             if self.dragging {
                 self.drop(io); // Esc drops where the pointer is
@@ -513,6 +593,7 @@ impl Controller {
         self.settle(io);
         if self.held_mod(&self.g_drag_mod.clone()) && !self.post_click {
             let (x, y) = io.cursor();
+            self.drag_pick = self.current_pick();
             io.button(Button::Left, true);
             self.dragging = true;
             // apps only treat a press as a drag (Chrome: as a text selection) once the
@@ -531,12 +612,17 @@ impl Controller {
             return;
         }
         if self.held_mod(&self.g_right_mod.clone()) {
+            self.last = Some(Action { pick: self.current_pick(), kind: ActionKind::Right });
             // close first: a context menu (GTK) grabs the keyboard as it opens and
             // closes again at once if vim_mouse still holds it
             self.end_grid(false, io);
             io.click(Button::Right);
             self.ui.ripple(io.cursor(), Kind::Drag, self.now);
             return;
+        }
+        match &mut self.last {
+            Some(Action { kind: ActionKind::Click(n), .. }) if self.post_click => *n += 1,
+            _ => self.last = Some(Action { pick: self.current_pick(), kind: ActionKind::Click(1) }),
         }
         self.grid.hide();
         io.click(Button::Left);
@@ -553,9 +639,16 @@ impl Controller {
     // (file managers, toolbars, other windows). So drags glide in steps, and the
     // drop wiggles and hovers on the target before the button goes up.
     fn glide(&mut self, x: i32, y: i32, io: &mut dyn Io) {
-        let (sx, sy) = io.cursor();
+        self.motion = self.glide_steps(io.cursor(), (x, y)).into();
+        if self.motion_deadline.is_none() {
+            self.run_motion(io);
+        }
+    }
+
+    /// Even steps from `from` to `to` over drag_glide_ms, so apps see a drag.
+    fn glide_steps(&self, (sx, sy): Point, (x, y): Point) -> Vec<Step> {
         let n = (self.cfg.grid.drag_glide_ms / STEP_MS).max(1) as i32;
-        self.motion = (1..=n)
+        (1..=n)
             .map(|i| {
                 let t = i as f64 / n as f64;
                 Step::Move(
@@ -563,10 +656,7 @@ impl Controller {
                     (sy as f64 + (y - sy) as f64 * t).round() as i32,
                 )
             })
-            .collect();
-        if self.motion_deadline.is_none() {
-            self.run_motion(io);
-        }
+            .collect()
     }
 
     fn motion_target(&self, io: &dyn Io) -> Point {
@@ -593,6 +683,26 @@ impl Controller {
                     return;
                 }
                 Step::FinishDrop => self.finish_drop(io),
+                Step::Click(b) => {
+                    io.click(b);
+                    let kind = if b == Button::Left { Kind::Grid } else { Kind::Drag };
+                    self.ui.ripple(io.cursor(), kind, self.now);
+                }
+                Step::Button(b, down) => {
+                    io.button(b, down);
+                    self.replay_button = down;
+                    if !down {
+                        self.ui.ripple(io.cursor(), Kind::Drag, self.now);
+                    }
+                }
+                Step::Ungrab => {
+                    io.set_grab(false);
+                }
+                Step::EndReplay => {
+                    self.replaying = false;
+                    self.end_grid(false, io);
+                    return;
+                }
             }
         }
         self.motion_deadline = None;
@@ -609,6 +719,7 @@ impl Controller {
     }
 
     fn drop(&mut self, io: &mut dyn Io) {
+        self.last = Some(Action { pick: self.drag_pick.take(), kind: ActionKind::Drag(self.current_pick()) });
         self.dropping = true;
         self.grid.hide();
         let (x, y) = self.motion_target(io);
@@ -670,6 +781,90 @@ impl Controller {
         }
         self.mode = Mode::Idle;
         self.suppress(false, io);
+    }
+
+    // ---- repeat ------------------------------------------------------------------
+    fn current_pick(&self) -> Option<Pick> {
+        self.grid.cell.map(|cell| Pick { cell, subs: self.grid.subs.clone() })
+    }
+
+    /// Where `pick` lands on the grid as it is now (same geometry as typing its keys).
+    /// None if the grid no longer has that cell (rows or columns changed).
+    fn resolve(&mut self, pick: &Pick) -> Option<Point> {
+        let (r, c) = pick.cell;
+        if r >= self.grid.rows || c >= self.grid.cols {
+            return None;
+        }
+        let (cell, subs) = (self.grid.cell, std::mem::take(&mut self.grid.subs));
+        self.grid.cell = Some((r, c));
+        self.grid.subs = pick.subs.iter().copied().filter(|&i| i < 9).take(self.grid.max_sub_depth()).collect();
+        let at = self.grid.target();
+        self.grid.cell = cell;
+        self.grid.subs = subs;
+        at
+    }
+
+    /// Run the last action `n` times, as queued steps (moves, clicks, waits).
+    fn replay(&mut self, n: u32, io: &mut dyn Io) {
+        let Some(action) = self.last.clone() else {
+            self.ui.toast("nothing to repeat yet", Kind::Info, 1500, self.now);
+            return;
+        };
+        let here = io.cursor();
+        let from = match &action.pick {
+            Some(p) => match self.resolve(p) {
+                Some(at) => at,
+                None => {
+                    self.ui.toast("the last action's cell is not on this grid", Kind::Warn, 2000, self.now);
+                    return;
+                }
+            },
+            None => here,
+        };
+        let mut once: Vec<Step> = vec![Step::Move(from.0, from.1)];
+        match &action.kind {
+            ActionKind::Click(clicks) => once.extend((0..*clicks).map(|_| Step::Click(Button::Left))),
+            ActionKind::Right => once.extend([Step::Ungrab, Step::Click(Button::Right)]),
+            ActionKind::MoveOnly => {}
+            ActionKind::Drag(to) => {
+                let to = to.as_ref().and_then(|p| self.resolve(p)).unwrap_or(from);
+                let (x, y) = from;
+                once.push(Step::Button(Button::Left, true));
+                // the same nudge a live drag starts with, then the glide and the drop hover
+                once.extend([4, 8, 12, 8, 4, 0].iter().map(|d| Step::Move(x + d, y)));
+                once.extend(self.glide_steps(from, to));
+                once.extend([
+                    Step::Move(to.0 + 3, to.1),
+                    Step::Move(to.0 - 3, to.1),
+                    Step::Move(to.0, to.1),
+                    Step::Wait(self.cfg.grid.drop_wait_ms),
+                    Step::Button(Button::Left, false),
+                ]);
+            }
+        }
+        // apart by more than the multi-click time, so repeats never merge into a double click
+        let gap = self.cfg.multi_click_ms + 60;
+        self.stop_motion(false, io);
+        self.grid.hide();
+        self.replaying = true;
+        for i in 0..n {
+            if i > 0 {
+                self.motion.push_back(Step::Wait(gap));
+            }
+            self.motion.extend(once.iter().copied());
+        }
+        self.motion.push_back(Step::EndReplay);
+        self.run_motion(io);
+    }
+
+    /// Esc during a replay (or leaving grid mode): stop, let go of a held button.
+    fn stop_replay(&mut self, io: &mut dyn Io) {
+        self.stop_motion(false, io);
+        if std::mem::take(&mut self.replay_button) {
+            io.button(Button::Left, false);
+        }
+        self.replaying = false;
+        self.end_grid(false, io);
     }
 
     // ---- free mode --------------------------------------------------------------
@@ -888,6 +1083,10 @@ impl Controller {
         match self.mode {
             Mode::Free => self.exit_free(io),
             Mode::Grid => {
+                if self.replaying {
+                    self.stop_replay(io);
+                    return;
+                }
                 if self.dragging {
                     self.stop_motion(false, io);
                     io.button(Button::Left, false);

@@ -56,6 +56,8 @@ pub struct Grid {
     pub next_monitor: String,
     pub undo: String,
     pub cancel: String,
+    /// Before a pick: repeat the last grid action (digits first = a count).
+    pub repeat: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -154,6 +156,7 @@ impl Default for Grid {
             next_monitor: s("shift"),
             undo: s("backspace"),
             cancel: s("esc"),
+            repeat: s("."),
         }
     }
 }

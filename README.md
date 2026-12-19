@@ -36,7 +36,8 @@ extension; vim_mouse still registers, and the icon appears once a tray host runs
 
 Build on Windows with `cargo build --release`. The keyboard is read with a low-level
 keyboard hook and overlays are layered windows; the process is per-monitor DPI aware,
-so sizes follow the display scale.
+so sizes follow the display scale. It is a tray app with no console window of its own;
+started from a terminal, it prints `--version`, `--help` and errors there.
 
 ### macOS
 
@@ -61,6 +62,8 @@ All keys pass through to your apps until you tap a hotkey on its own
 | Grid | Alt + Space | Start a drag; pick the drop cell, Space drops |
 | Grid, mid-drag | tap Ctrl | Carry the drag into free mode (button stays down) to scroll or fine-tune; Space or Esc drops |
 | Grid | Backspace | Undo the last key (steps back one zoom level) |
+| Grid, before a pick | `.` | Repeat the last grid action (click, double click, right click, drag or move) on the grid as it is now; Esc stops it |
+| Grid, before a pick | digits, then `.` | Repeat it that many times (`3 .`), apart enough not to merge into a double click |
 | Grid | tap Alt | Keep the pointer here and close |
 | Grid | tap Shift | Next monitor |
 | Grid | Esc | Close and put the pointer back |
@@ -120,12 +123,23 @@ Every setting has a slider, key field or colour picker; settings that cannot wor
 Save off, and a key used twice in one mode gets a warning. Save rewrites the whole file
 (comments in it are not kept).
 
+**Demo:** tray → *Demo…*, or `vim_mouse --demo [LESSON]`: nine short hands-on lessons
+(jump and click, the 3x3, double and right click, drag, free mode, scrolling, repeat with
+a count, the key sheet), each with a target that reacts only when the move worked. The
+lessons show your own keys. The demo opens by itself the first time vim_mouse starts.
+
+**Your settings survive upgrades and reinstalls:** the config file and `state.yaml` (demo
+shown, last version) live in your config folder, never next to the binary, so replacing
+or reinstalling vim_mouse keeps them. Each save from the settings window keeps the
+previous file as `config.yaml.bak`.
+
 **Live reload:** a running vim_mouse checks the file twice a second and applies a change
 as soon as it is idle (no grid or free mode, no keys held), with a "settings reloaded"
 toast. A file that does not parse is ignored with a warning; the running settings stay.
 
 ```sh
 vim_mouse --settings [TAB]         # the settings window
+vim_mouse --demo [LESSON]          # the hands-on demo
 vim_mouse --print-default-config   # every setting with its default
 vim_mouse --config-path            # where the config is read from
 vim_mouse --version
@@ -164,6 +178,8 @@ CARGO_TARGET_DIR=target-mac cargo check --target x86_64-apple-darwin
 | `src/config.rs`, `src/keys.rs` | Config file and key names |
 | `src/reload.rs` | Watches the config file for live reload |
 | `src/settings.rs` | Settings window (egui) |
+| `src/demo.rs` | Demo lessons (egui) |
+| `src/state.rs` | `state.yaml`: demo shown, last version |
 | `src/platform/` | One backend per OS: `x11.rs`, `windows.rs`, `macos.rs` |
 | `config.example.yaml` | Every setting with its default |
 | `CHANGELOG.md` | What changed in each version |

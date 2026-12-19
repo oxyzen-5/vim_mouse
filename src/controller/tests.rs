@@ -777,3 +777,215 @@ fn shutdown_releases_everything() {
     assert!(!t.io.grab);
     assert!(t.io.calls.contains(&Call::Up(Button::Left)));
 }
+
+// ---- repeat (.) -------------------------------------------------------------------
+fn clicks(t: &T, b: Button) -> usize {
+    t.count(|c| *c == Call::Click(b))
+}
+
+/// Long enough for any replay in these tests to finish.
+fn replay_done(t: &mut T) {
+    let g = &t.cfg.grid;
+    t.wait(4 * (t.cfg.multi_click_ms + 60) + g.drag_glide_ms + g.drop_wait_ms + 300);
+}
+
+#[test]
+fn dot_with_nothing_to_repeat_says_so() {
+    let mut t = grid();
+    t.tap(".");
+    assert_eq!(clicks(&t, Button::Left), 0);
+    assert!(t.ctl.ui.toasts.iter().any(|m| m.text.contains("nothing to repeat")));
+    assert_eq!(t.mode(), Mode::Grid);
+}
+
+#[test]
+fn dot_clicks_the_same_point_again() {
+    let mut t = grid();
+    t.typ(&["b", "c", "5", "space"]);
+    t.wait(t.cfg.multi_click_ms + 80);
+    let target = t.io.pos;
+    t.io.pos = (3, 3);
+    t.tap("shift");
+    t.tap(".");
+    replay_done(&mut t);
+    assert_eq!(clicks(&t, Button::Left), 2);
+    assert_eq!(t.io.pos, target);
+    assert_eq!(t.mode(), Mode::Idle);
+    assert!(!t.io.grab);
+}
+
+#[test]
+fn dot_repeats_a_double_click_as_a_double_click() {
+    let mut t = grid();
+    t.typ(&["b", "c", "space", "space"]);
+    t.wait(t.cfg.multi_click_ms + 80);
+    t.tap("shift");
+    let before = t.io.calls.len();
+    t.tap(".");
+    // both clicks of the pair come at once, with no wait between them
+    assert_eq!(t.io.calls[before..].iter().filter(|c| **c == Call::Click(Button::Left)).count(), 0);
+    t.wait(20);
+    assert_eq!(t.io.calls[before..].iter().filter(|c| **c == Call::Click(Button::Left)).count(), 2);
+    replay_done(&mut t);
+    assert_eq!(clicks(&t, Button::Left), 4);
+}
+
+#[test]
+fn count_runs_the_action_that_many_times_apart() {
+    let mut t = grid();
+    t.typ(&["b", "c", "space"]);
+    t.wait(t.cfg.multi_click_ms + 80);
+    t.tap("shift");
+    t.typ(&["3", "."]);
+    t.wait(20);
+    assert_eq!(clicks(&t, Button::Left), 2); // the first repeat only
+    t.wait(t.cfg.multi_click_ms); // still inside the gap: no merge into a double click
+    assert_eq!(clicks(&t, Button::Left), 2);
+    replay_done(&mut t);
+    assert_eq!(clicks(&t, Button::Left), 4);
+    assert_eq!(t.mode(), Mode::Idle);
+}
+
+#[test]
+fn count_digits_stack_and_cap() {
+    let mut t = grid();
+    t.typ(&["1", "2"]);
+    assert_eq!(t.ctl.count, 12);
+    t.typ(&["9", "9"]);
+    assert_eq!(t.ctl.count, MAX_COUNT);
+}
+
+#[test]
+fn digits_before_a_pick_do_not_get_in_its_way() {
+    let mut t = grid();
+    t.typ(&["3", "b", "c", "5"]);
+    assert_eq!(t.ctl.count, 0);
+    assert_eq!(t.ctl.grid.cell, Some((1, 2)));
+    assert_eq!(t.ctl.grid.subs, vec![4]);
+}
+
+#[test]
+fn dot_mid_pick_is_ignored() {
+    let mut t = grid();
+    t.typ(&["b", "c", "space"]);
+    t.wait(t.cfg.multi_click_ms + 80);
+    t.tap("shift");
+    t.typ(&["d", "."]);
+    assert_eq!(clicks(&t, Button::Left), 1);
+    assert_eq!(t.ctl.grid.prefix, Some('d'));
+    assert!(!t.ctl.replaying);
+}
+
+#[test]
+fn dot_on_another_monitor_hits_the_same_cell_there() {
+    let mut t = grid();
+    t.io.screens.push(Rect::new(1280, 0, 1920, 1080));
+    t.typ(&["b", "c", "space"]);
+    t.wait(t.cfg.multi_click_ms + 80);
+    t.tap("shift");
+    t.tap("shift"); // next monitor
+    assert_eq!(t.ctl.screen_idx, 1);
+    t.tap(".");
+    replay_done(&mut t);
+    assert_eq!(t.io.pos, t.ctl.grid.cell_center(1, 2));
+    assert!(t.io.pos.0 >= 1280);
+}
+
+#[test]
+fn dot_repeats_a_right_click_without_the_keyboard() {
+    let mut t = grid();
+    t.typ(&["b", "c"]);
+    t.press("shift");
+    t.tap("space");
+    t.release("shift");
+    t.tap("shift");
+    t.tap(".");
+    replay_done(&mut t);
+    assert_eq!(clicks(&t, Button::Right), 2);
+    assert_eq!(t.io.grab_at_click, vec![false, false]);
+    assert_eq!(t.mode(), Mode::Idle);
+}
+
+#[test]
+fn dot_repeats_a_drag_between_the_same_cells() {
+    let mut t = grid();
+    start_drag(&mut t);
+    t.typ(&["x", "y"]);
+    settle(&mut t);
+    t.tap("space");
+    settle(&mut t);
+    assert_eq!(t.mode(), Mode::Idle);
+    t.io.pos = (3, 3);
+    t.tap("shift");
+    let before = t.io.calls.len();
+    t.tap(".");
+    replay_done(&mut t);
+    let calls = &t.io.calls[before..];
+    let down = calls.iter().position(|c| *c == Call::Down(Button::Left)).expect("press");
+    let up = calls.iter().position(|c| *c == Call::Up(Button::Left)).expect("release");
+    assert!(down < up);
+    assert_eq!(calls[down - 1], Call::Move(t.ctl.grid.cell_center(1, 2).0, t.ctl.grid.cell_center(1, 2).1));
+    let (x, y) = t.ctl.grid.cell_center(23, 24);
+    assert_eq!(calls[up - 1], Call::Move(x, y));
+    assert!(calls[down..up].iter().filter(|c| matches!(c, Call::Move(..))).count() > 5); // glided, not jumped
+    assert_eq!(t.mode(), Mode::Idle);
+}
+
+#[test]
+fn esc_stops_a_replay_and_lets_go_of_the_button() {
+    let mut t = grid();
+    start_drag(&mut t);
+    t.typ(&["x", "y"]);
+    settle(&mut t);
+    t.tap("space");
+    settle(&mut t);
+    t.tap("shift");
+    t.tap(".");
+    t.wait(30); // mid-drag
+    assert!(t.ctl.replaying);
+    t.tap("esc");
+    assert_eq!(t.last(), Call::Up(Button::Left));
+    assert!(!t.ctl.replaying);
+    assert_eq!(t.mode(), Mode::Idle);
+    let n = t.io.calls.len();
+    t.wait(500);
+    assert_eq!(t.io.calls.len(), n); // nothing left queued
+}
+
+#[test]
+fn dot_repeats_a_move_only() {
+    let mut t = grid();
+    t.typ(&["b", "c"]);
+    t.tap("alt");
+    assert_eq!(t.mode(), Mode::Idle);
+    t.io.pos = (3, 3);
+    t.tap("shift");
+    t.tap(".");
+    replay_done(&mut t);
+    assert_eq!(t.io.pos, t.ctl.grid.cell_center(1, 2));
+    assert_eq!(clicks(&t, Button::Left), 0);
+}
+
+#[test]
+fn cancelled_picks_do_not_replace_the_last_action() {
+    let mut t = grid();
+    t.typ(&["b", "c", "space"]);
+    t.wait(t.cfg.multi_click_ms + 80);
+    t.tap("shift");
+    t.typ(&["x", "y", "esc"]);
+    assert_eq!(t.ctl.last.as_ref().map(|a| a.pick.as_ref().unwrap().cell), Some((1, 2)));
+}
+
+#[test]
+fn other_keys_wait_while_a_replay_runs() {
+    let mut t = grid();
+    t.typ(&["b", "c", "space"]);
+    t.wait(t.cfg.multi_click_ms + 80);
+    t.tap("shift");
+    t.typ(&["2", "."]);
+    t.typ(&["x", "y", "alt"]); // ignored: the replay owns the grid
+    assert!(t.ctl.replaying);
+    replay_done(&mut t);
+    assert_eq!(clicks(&t, Button::Left), 3);
+    assert_eq!(t.mode(), Mode::Idle);
+}

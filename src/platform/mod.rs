@@ -72,6 +72,8 @@ pub enum Event {
     ToggleHelp,
     /// Tray menu: "Settings…".
     OpenSettings,
+    /// Tray menu: "Demo…".
+    OpenDemo,
     /// Tray menu: "Quit".
     Quit,
 }

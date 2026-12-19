@@ -20,6 +20,7 @@ grid:
   next_monitor: shift
   undo: backspace
   cancel: esc
+  repeat: .
 free:
   left: h
   down: j

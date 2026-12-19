@@ -57,6 +57,7 @@ pub fn run(tab: Option<&str>) -> Result<(), String> {
         viewport: egui::ViewportBuilder::default()
             .with_title("vim_mouse settings")
             .with_app_id("vim_mouse_settings")
+            .with_active(true)
             .with_inner_size([620.0, 680.0])
             .with_min_inner_size([480.0, 400.0]),
         ..Default::default()
@@ -157,6 +158,10 @@ fn write_config(path: &Path, cfg: &Config) -> Result<(), String> {
     let tmp = path.with_extension("yaml.tmp");
     let text = format!("# vim_mouse settings (written by the settings window)\n{}", cfg.to_yaml());
     std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    if path.exists() {
+        // the previous settings, one save back, in case a save goes wrong
+        let _ = std::fs::copy(path, path.with_extension("yaml.bak"));
+    }
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -198,7 +203,7 @@ fn clashes(cfg: &Config) -> Vec<String> {
     let f = &cfg.free;
     let help = ("key help", cfg.hotkeys.help.clone());
     let mut grid_keys: Vec<(&str, String)> =
-        vec![("click", g.click.clone()), ("undo", g.undo.clone()), ("cancel", g.cancel.clone()), help.clone()];
+        vec![("click", g.click.clone()), ("undo", g.undo.clone()), ("cancel", g.cancel.clone()), ("repeat", g.repeat.clone()), help.clone()];
     grid_keys.extend(g.subgrid_keys.chars().map(|c| ("3x3 key", c.to_string())));
     let n = g.rows.max(g.cols);
     grid_keys.extend(g.keys.chars().take(n).map(|c| ("grid letter", c.to_string())));
@@ -345,6 +350,7 @@ fn grid(ui: &mut egui::Ui, cfg: &mut Config) {
     key(ui, "Move only", "Tap: keep the pointer here and close the grid", &mut g.move_only);
     key(ui, "Next monitor", "Tap: move the grid to the next monitor", &mut g.next_monitor);
     key(ui, "Undo", "Take back the last key", &mut g.undo);
+    key(ui, "Repeat", "Before a pick: redo the last action; digits first = a count (3 .)", &mut g.repeat);
     key(ui, "Cancel", "Close and put the pointer back", &mut g.cancel);
 
     heading(ui, "Drags");

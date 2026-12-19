@@ -24,22 +24,32 @@
 //!
 //! Settings: `vim_mouse --settings`, or the YAML config file
 //! (`vim_mouse --print-default-config` prints a starting file).
+#![cfg_attr(windows, windows_subsystem = "windows")] // a tray app: no console window
 
 mod app;
 mod config;
 mod controller;
+mod demo;
 mod grid;
 mod keys;
 mod platform;
 mod reload;
 mod render;
 mod settings;
+mod state;
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: vim_mouse [--version] [--settings [TAB]] [--print-default-config] [--config-path] [--preview DIR]";
+const USAGE: &str = "usage: vim_mouse [--version] [--settings [TAB]] [--demo [LESSON]] [--print-default-config] [--config-path] [--preview DIR]";
 
 fn main() -> ExitCode {
+    // Windows: no console window of its own (it is a tray app); run from a terminal,
+    // it borrows that terminal so --version, --help and errors still print there.
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--version") => {
@@ -52,6 +62,15 @@ fn main() -> ExitCode {
         }
         Some("--settings") => {
             return match settings::run(args.get(1).map(String::as_str)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("vim_mouse: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some("--demo") => {
+            return match demo::run(args.get(1).map(String::as_str)) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("vim_mouse: {e}");

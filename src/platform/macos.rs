@@ -195,6 +195,7 @@ struct Tray {
     enabled: CheckMenuItem,
     help: MenuId,
     settings: MenuId,
+    demo: MenuId,
     quit: MenuId,
 }
 
@@ -291,8 +292,9 @@ fn make_tray() -> Result<Tray, String> {
     let enabled = CheckMenuItem::new("Enabled", true, true, None);
     let help = MenuItem::new("Key help", true, None);
     let settings = MenuItem::new("Settings…", true, None);
+    let demo = MenuItem::new("Demo…", true, None);
     let quit = MenuItem::new("Quit", true, None);
-    menu.append_items(&[&enabled, &help, &settings, &quit]).map_err(|e| e.to_string())?;
+    menu.append_items(&[&enabled, &help, &settings, &demo, &quit]).map_err(|e| e.to_string())?;
     let size = 36;
     let icon = Icon::from_rgba(super::icon::tray_rgba(size), size, size).map_err(|e| e.to_string())?;
     let tray_icon = TrayIconBuilder::new()
@@ -302,7 +304,7 @@ fn make_tray() -> Result<Tray, String> {
         .with_tooltip("vim_mouse")
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Tray { _icon: tray_icon, help: help.id().clone(), settings: settings.id().clone(), quit: quit.id().clone(), enabled })
+    Ok(Tray { _icon: tray_icon, help: help.id().clone(), settings: settings.id().clone(), demo: demo.id().clone(), quit: quit.id().clone(), enabled })
 }
 
 impl Drop for MacPlatform {
@@ -398,6 +400,8 @@ impl MacPlatform {
                     out.push(Event::ToggleHelp);
                 } else if ev.id == tray.settings {
                     out.push(Event::OpenSettings);
+                } else if ev.id == tray.demo {
+                    out.push(Event::OpenDemo);
                 } else if ev.id == tray.quit {
                     out.push(Event::Quit);
                 }

@@ -10,6 +10,7 @@ use crate::config::{self, Config};
 use crate::controller::{Controller, Hud, Kind, Mode};
 use crate::platform::{self, Event, Platform, Rect, Surface};
 use crate::reload::{Change, Watcher};
+use crate::state;
 use crate::render::{self, Text, Theme};
 
 /// Longest the loop sleeps with nothing scheduled (tray clicks, Ctrl+C).
@@ -31,7 +32,10 @@ pub fn run(cfg: Config) -> Result<(), String> {
     let mut watcher = Watcher::new(config::config_path(), Instant::now());
     // a config read from disk, waiting for the controller to be idle
     let mut pending: Option<Config> = None;
+    // the settings and demo windows: one of each at a time
     let mut settings: Option<std::process::Child> = None;
+    let mut demo: Option<std::process::Child> = None;
+    first_launch(&mut demo, &mut ctl);
 
     'main: while !quit.load(Ordering::SeqCst) {
         let now = Instant::now();
@@ -43,7 +47,8 @@ pub fn run(cfg: Config) -> Result<(), String> {
                 Event::Key { id, phys, pressed } => ctl.on_key(id.as_deref(), phys, pressed, Instant::now(), io),
                 Event::SetEnabled(on) => ctl.set_enabled(on, io),
                 Event::ToggleHelp => ctl.ui.toggle_help(),
-                Event::OpenSettings => open_settings(&mut settings, &mut ctl, Instant::now()),
+                Event::OpenSettings => open_window(&mut settings, "--settings", &mut ctl, Instant::now()),
+                Event::OpenDemo => open_window(&mut demo, "--demo", &mut ctl, Instant::now()),
                 Event::Quit => break 'main,
             }
         }
@@ -64,7 +69,9 @@ pub fn run(cfg: Config) -> Result<(), String> {
             cfg = pending.take().unwrap();
             let enabled = ctl.enabled;
             ctl.shutdown(plat.as_mut());
+            let last = ctl.last.take(); // the repeat key keeps working across a reload
             ctl = Controller::new(&cfg, now);
+            ctl.last = last;
             ctl.set_enabled(enabled, plat.as_mut());
             pres.set_config(&cfg);
             eprintln!("vim_mouse: settings reloaded");
@@ -79,18 +86,34 @@ pub fn run(cfg: Config) -> Result<(), String> {
     Ok(())
 }
 
-/// Start the settings window (this binary with --settings), unless it is open already.
-fn open_settings(child: &mut Option<std::process::Child>, ctl: &mut Controller, now: Instant) {
+/// Start a window of this binary (`--settings`, `--demo`), unless it is open already.
+fn open_window(child: &mut Option<std::process::Child>, arg: &str, ctl: &mut Controller, now: Instant) {
     if let Some(c) = child {
         if matches!(c.try_wait(), Ok(None)) {
             return; // still open
         }
     }
-    let started = std::env::current_exe()
-        .and_then(|exe| std::process::Command::new(exe).arg("--settings").spawn());
+    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(arg).spawn());
     match started {
         Ok(c) => *child = Some(c),
-        Err(e) => ctl.ui.toast(&format!("could not open settings: {e}"), Kind::Warn, 4000, now),
+        Err(e) => ctl.ui.toast(&format!("could not open {}: {e}", arg.trim_start_matches('-')), Kind::Warn, 4000, now),
+    }
+}
+
+/// First launch: open the demo once. Also notes the version that ran.
+fn first_launch(demo: &mut Option<std::process::Child>, ctl: &mut Controller) {
+    let path = state::state_path();
+    let mut st = state::State::load_from(&path);
+    let before = st.clone();
+    if !st.demo_shown {
+        open_window(demo, "--demo", ctl, Instant::now());
+        st.demo_shown = true;
+    }
+    st.version = env!("CARGO_PKG_VERSION").to_string();
+    if st != before {
+        if let Err(e) = st.save_to(&path) {
+            eprintln!("vim_mouse: could not save {}: {e}", path.display());
+        }
     }
 }
 

@@ -591,6 +591,10 @@ pub fn help_sections(cfg: &Config) -> (Vec<Section>, String) {
         ),
         (format!("tap {} mid-drag", up(&hk.free)), "carry the drag into free mode (scroll, fine-tune)".into()),
         (up(&g.undo), "undo the last key".into()),
+        (
+            format!("{}  /  3 {}", up(&g.repeat), up(&g.repeat)),
+            "repeat the last action  /  3 times".into(),
+        ),
         (format!("tap {}", up(&g.move_only)), "keep the pointer here, close".into()),
         (format!("tap {}", up(&g.next_monitor)), "next monitor".into()),
     ];

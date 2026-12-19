@@ -616,6 +616,14 @@ impl ksni::Tray for Tray {
             }
             .into(),
             StandardItem {
+                label: "Demo…".into(),
+                activate: Box::new(|t: &mut Self| {
+                    let _ = t.tx.send(Event::OpenDemo);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
                 label: "Quit".into(),
                 activate: Box::new(|t: &mut Self| {
                     let _ = t.tx.send(Event::Quit);
