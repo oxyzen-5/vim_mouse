@@ -397,8 +397,23 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
         }
         g.hot.iter().position(|&h| h == (r, c))
     };
-    for (r, c) in g.hot.iter().copied().filter(|&(r, c)| hot_rank(r, c).is_some()) {
-        cv.fill(rounded_rect(c as f32 * cw + 1.5, r as f32 * ch + 1.5, cw - 3.0, ch - 3.0, 4.0), t.accent.alpha(46.0));
+    // drawn under the letters, so a ring or a button outline never hides them
+    for (i, &(r, c)) in g.hot.iter().enumerate() {
+        if hot_rank(r, c).is_none() {
+            continue;
+        }
+        let (x, y) = (c as f32 * cw, r as f32 * ch);
+        let cell = rounded_rect(x + 1.5, y + 1.5, cw - 3.0, ch - 3.0, 4.0);
+        cv.fill(cell.clone(), t.accent.alpha(46.0));
+        cv.stroke(cell, t.accent, 2.0);
+        // the button or link the accessibility tree found there, which the keys land on
+        if let Some(Some(el)) = g.hot_el.get(i) {
+            let (ex, ey) = (el.x as f32 - ox, el.y as f32 - oy);
+            let outline = rounded_rect(ex + 0.5, ey + 0.5, el.w as f32 - 1.0, el.h as f32 - 1.0, 3.0);
+            cv.stroke(outline.clone(), Rgba(0, 0, 0, 150), 3.0);
+            cv.stroke(outline, t.accent, 1.5);
+            cv.fill(PathBuilder::from_circle(ex + el.w as f32 / 2.0, ey + el.h as f32 / 2.0, 2.5), t.accent);
+        }
     }
 
     let faint = t.ink.alpha(38.0);
@@ -440,22 +455,6 @@ pub fn draw_grid(g: &Grid, theme: &Theme, _text: &Text, ratio: f32, cursor: Poin
                 }
                 Some(_) => two_tone(&mut cv, px, mx, my, &a, &b, faint, edge(faint), t.outline),
             }
-        }
-    }
-
-    for (r, c) in g.hot.iter().copied() {
-        if hot_rank(r, c).is_none() {
-            continue;
-        }
-        let (x, y) = (c as f32 * cw, r as f32 * ch);
-        cv.stroke(rounded_rect(x + 1.5, y + 1.5, cw - 3.0, ch - 3.0, 4.0), t.accent, 2.0);
-        // the button or link the accessibility tree found there, which the keys land on
-        if let Some(Some(el)) = g.hot.iter().position(|&h| h == (r, c)).and_then(|i| g.hot_el.get(i)) {
-            let (ex, ey) = (el.x as f32 - ox, el.y as f32 - oy);
-            let outline = rounded_rect(ex + 0.5, ey + 0.5, el.w as f32 - 1.0, el.h as f32 - 1.0, 3.0);
-            cv.stroke(outline.clone(), Rgba(0, 0, 0, 150), 3.0);
-            cv.stroke(outline, t.accent, 1.5);
-            cv.fill(PathBuilder::from_circle(ex + el.w as f32 / 2.0, ey + el.h as f32 / 2.0, 2.5), t.accent);
         }
     }
 
@@ -796,7 +795,9 @@ pub fn help_sections(cfg: &Config) -> (Vec<Section>, String) {
     )
 }
 
-pub fn draw_help(cfg: &Config, theme: &Theme, text: &Text, scale: f32, ratio: f32) -> (Pixmap, (f32, f32)) {
+/// The key help sheet, its size, and where its close button is (sheet coordinates).
+/// `close`: draw the button (only where the platform can make it clickable).
+pub fn draw_help(cfg: &Config, theme: &Theme, text: &Text, scale: f32, ratio: f32, close: bool) -> (Pixmap, (f32, f32), Option<Rect>) {
     let s = scale;
     let (sections, foot) = help_sections(cfg);
     let (px, title_px) = (14.0 * s, 15.0 * s);
@@ -836,7 +837,21 @@ pub fn draw_help(cfg: &Config, theme: &Theme, text: &Text, scale: f32, ratio: f3
     }
     y += 8.0 * s;
     cv.text(text, &foot, px, pad_x, baseline(y, px), theme.ink.alpha(150.0));
-    (cv.pm, (w, h))
+    let button = close.then(|| {
+        // a round ✕ in the top right corner, drawn as two strokes (fonts may lack the sign)
+        let d = 28.0 * s;
+        let (bx, by) = (w - d - 10.0 * s, 10.0 * s);
+        let (cx, cy, r) = (bx + d / 2.0, by + d / 2.0, d / 2.0);
+        cv.fill(PathBuilder::from_circle(cx, cy, r), theme.ink.alpha(30.0));
+        cv.stroke(PathBuilder::from_circle(cx, cy, r - 0.5 * s), theme.ink.alpha(90.0), 1.0 * s);
+        let k = r * 0.38;
+        cv.stroke(line(cx - k, cy - k, cx + k, cy + k), theme.ink, 2.0 * s);
+        cv.stroke(line(cx + k, cy - k, cx - k, cy + k), theme.ink, 2.0 * s);
+        // whole pixels covering the circle, antialiased edge included
+        let (x0, y0) = (bx.floor() as i32 - 1, by.floor() as i32 - 1);
+        Rect::new(x0, y0, (bx + d).ceil() as i32 + 1 - x0, (by + d).ceil() as i32 + 1 - y0)
+    });
+    (cv.pm, (w, h), button)
 }
 
 #[cfg(test)]
@@ -906,6 +921,27 @@ mod tests {
         assert!(!edge(&g));
         g.set_hot(vec![((3, 5), (260, 100))]);
         assert!(edge(&g));
+        // the letters stay on top: a button outline and dot through the middle of the
+        // cell leave every pixel of the label as it was
+        let bare = draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0);
+        let (cx, cy) = g.cell_center(3, 5);
+        g.set_hot_els(vec![((3, 5), (cx, cy), Some(Rect::new(cx - 12, cy - 3, 24, 6)))]);
+        let over = draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0);
+        let yellow = |pm: &Pixmap, x: i32, y: i32| {
+            let c = pm.pixel(x as u32, y as u32).unwrap().demultiply();
+            c.red() > 200 && c.green() > 160 && c.blue() < 90
+        };
+        let mut label_px = 0;
+        // inside the ring (its own edge is yellow either way)
+        for y in (cy - 9)..(cy + 9) {
+            for x in (cx - 20)..(cx + 20) {
+                if yellow(&bare, x, y) {
+                    label_px += 1;
+                    assert!(yellow(&over, x, y), "label hidden at {x},{y}");
+                }
+            }
+        }
+        assert!(label_px > 5, "found the yellow letters: {label_px}");
         // no rank badge in its top right corner (it was there up to v1.3.0)
         assert!(!accent(&draw_grid(&g, &theme, &text, 1.0, (0, 0), 0.0), 287, 92));
         g.type_key('d'); // its row
@@ -1055,8 +1091,29 @@ mod tests {
         assert!(painted(&draw_ripple(theme.accent, 0.3, 1.0, 1.0)) > 50);
         let (pm, (w, h)) = draw_toast("vim_mouse ready", Kind::Info, &theme, &text, 1.0, 1.0);
         assert!(w > 100.0 && h > 20.0 && painted(&pm) > 1000);
-        let (pm, (w, h)) = draw_help(&cfg, &theme, &text, 1.0, 1.0);
+        let (pm, (w, h), none) = draw_help(&cfg, &theme, &text, 1.0, 1.0, false);
         assert!(w > 300.0 && h > 300.0 && painted(&pm) > 10_000);
+        assert_eq!(none, None);
+    }
+
+    #[test]
+    fn help_sheet_has_a_close_button_in_its_top_right_corner_where_clicks_work() {
+        let (cfg, text) = (Config::default(), Text::new());
+        let theme = Theme::new(&cfg);
+        let (plain, ..) = draw_help(&cfg, &theme, &text, 1.0, 1.0, false);
+        let (with, (w, _), button) = draw_help(&cfg, &theme, &text, 1.0, 1.0, true);
+        let b = button.expect("a close button");
+        assert!(b.right() as f32 <= w && b.x as f32 > w - 60.0 && b.y < 20 && b.w >= 24 && b.h >= 24);
+        // the cross runs through its centre
+        let (cx, cy) = ((b.x + b.w / 2) as u32, (b.y + b.h / 2) as u32);
+        assert_ne!(with.pixel(cx, cy), plain.pixel(cx, cy));
+        // and nothing else of the sheet changed
+        let outside: Vec<(u32, u32)> = (0..with.height())
+            .flat_map(|y| (0..with.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| with.pixel(x, y) != plain.pixel(x, y) && !b.contains((x as i32, y as i32)))
+            .take(5)
+            .collect();
+        assert!(outside.is_empty(), "the button stays inside its square {b:?}: {outside:?}");
     }
 
     #[test]

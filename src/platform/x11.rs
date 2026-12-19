@@ -144,6 +144,13 @@ fn input_thread(conn: Conn, keymap: Arc<Mutex<Keymap>>, grabbed: Arc<AtomicBool>
             XEvent::XinputRawKeyRelease(e) if !grab => (e.detail as u8, false),
             XEvent::KeyPress(e) if grab => (e.detail, true),
             XEvent::KeyRelease(e) if grab => (e.detail, false),
+            // only an overlay's clickable area takes clicks: the help sheet's close button
+            XEvent::ButtonPress(_) => {
+                if tx.send(Event::CloseHelp).is_err() {
+                    return;
+                }
+                continue;
+            }
             XEvent::MappingNotify(_) => {
                 if let Ok(k) = Keymap::load(&conn) {
                     *keymap.lock().unwrap() = k;
@@ -484,6 +491,10 @@ impl Platform for X11 {
         1.0
     }
 
+    fn clickable_overlays(&self) -> bool {
+        true
+    }
+
     fn tray_ready(&self) -> bool {
         self.tray_fetched.load(Ordering::SeqCst)
     }
@@ -559,6 +570,20 @@ impl XSurface {
 }
 
 impl Surface for XSurface {
+    fn set_clickable(&mut self, area: Option<Rect>) {
+        let Some(win) = self.win else { return };
+        let c = &self.conn;
+        let rects: Vec<x11rb::protocol::xproto::Rectangle> = area
+            .map(|r| x11rb::protocol::xproto::Rectangle { x: r.x as i16, y: r.y as i16, width: r.w.max(1) as u16, height: r.h.max(1) as u16 })
+            .into_iter()
+            .collect();
+        // the input shape: only this area takes the pointer, everything else passes through
+        let _ = c.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, win, 0, 0, &rects);
+        let mask = if area.is_some() { EventMask::BUTTON_PRESS } else { EventMask::NO_EVENT };
+        let _ = c.change_window_attributes(win, &ChangeWindowAttributesAux::new().event_mask(mask));
+        let _ = c.flush();
+    }
+
     fn show(&mut self, rect: Rect, img: &tiny_skia::Pixmap) {
         let Some(win) = self.window(rect) else { return };
         let c = self.conn.clone();

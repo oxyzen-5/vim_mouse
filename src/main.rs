@@ -142,7 +142,7 @@ fn preview(dir: &str) -> Result<(), String> {
     save("hud.png", &render::draw_hud(&hud, (false, false), &theme, &text, 1.0, 1.0))?;
     let toast = render::draw_toast("vim_mouse ready · tap Left Shift: grid", Kind::Info, &theme, &text, 1.0, 1.0);
     save("toast.png", &toast.0)?;
-    save("help.png", &render::draw_help(&cfg, &theme, &text, 1.0, 1.0).0)?;
+    save("help.png", &render::draw_help(&cfg, &theme, &text, 1.0, 1.0, true).0)?;
     save("ripple.png", &render::draw_ripple(theme.accent, 0.3, 1.0, 1.0))?;
     println!("wrote previews to {dir}");
     Ok(())

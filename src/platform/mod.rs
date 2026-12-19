@@ -102,6 +102,8 @@ pub enum Event {
     Restart,
     /// Tray menu: "Quit".
     Quit,
+    /// The help sheet's close button was clicked.
+    CloseHelp,
     /// The answer to `Io::snap` number `id`, one per target asked about.
     Snapped { id: u64, found: Vec<Found> },
     /// The answer to `Io::identify` number `id`: the clickable element at `point`.
@@ -160,6 +162,10 @@ pub trait Surface {
     /// Move a shown surface without redrawing it (top-left corner).
     fn move_to(&mut self, x: i32, y: i32);
     fn hide(&mut self);
+    /// Let clicks land on `area` (surface coordinates) instead of passing through;
+    /// a click there arrives as `Event::CloseHelp`. None: all clicks pass again.
+    /// Only where `Platform::clickable_overlays` says so.
+    fn set_clickable(&mut self, _area: Option<Rect>) {}
 }
 
 pub trait Platform: Io {
@@ -173,6 +179,10 @@ pub trait Platform: Io {
     fn ui_scale(&self) -> f32;
     /// Show frame `t` (0 to 1) of the tray icon's start-up animation (`icon::tray_frame`).
     fn set_tray_frame(&mut self, _t: f32) {}
+    /// Whether `Surface::set_clickable` works here, so a close button can be drawn.
+    fn clickable_overlays(&self) -> bool {
+        false
+    }
     /// Whether the tray host shows the icon yet, so the animation is seen.
     fn tray_ready(&self) -> bool {
         true

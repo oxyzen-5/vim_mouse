@@ -71,6 +71,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
                     break 'main;
                 }
                 Event::Quit => break 'main,
+                Event::CloseHelp => ctl.ui.hide_help(),
                 Event::Snapped { id, found } => ctl.on_snapped(id, &found),
                 Event::Identified { id, point, elem } => ctl.on_identified(id, point, elem),
                 Event::Hints { id, targets, complete } => ctl.on_hints(id, targets, complete),
@@ -235,7 +236,7 @@ struct Presenter {
     hud: Box<dyn Surface>,
     hud_drawn: Option<(Hud, (bool, bool))>,
     help: Box<dyn Surface>,
-    help_img: Option<(Pixmap, (f32, f32), f32)>,
+    help_img: Option<(Pixmap, (f32, f32), f32, Option<Rect>)>,
     help_shown: bool,
     toasts: Vec<Box<dyn Surface>>,
     toasts_drawn: Option<u64>,
@@ -365,13 +366,16 @@ impl Presenter {
         let screen = Self::monitor_at(plat, plat.cursor());
         let ratio = plat.pixel_ratio(screen);
         if self.help_img.as_ref().map(|h| h.2) != Some(ratio) {
-            let (img, size) = render::draw_help(&self.cfg, &self.theme, &self.text, self.scale, ratio);
-            self.help_img = Some((img, size, ratio));
+            let close = plat.clickable_overlays();
+            let (img, size, button) = render::draw_help(&self.cfg, &self.theme, &self.text, self.scale, ratio, close);
+            self.help_img = Some((img, size, ratio, button));
         }
-        let (img, (w, h), _) = self.help_img.as_ref().unwrap();
+        let (img, (w, h), _, button) = self.help_img.as_ref().unwrap();
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         let rect = Rect::new(screen.x + (screen.w - w) / 2, screen.y + (screen.h - h) / 2, w, h);
         self.help.show(rect, img);
+        // the close button takes clicks; the rest of the sheet still lets them through
+        self.help.set_clickable(*button);
     }
 
     fn update_toasts(&mut self, ctl: &Controller, plat: &mut dyn Platform) {

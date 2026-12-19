@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Grid: the letters of a usual target stay on top. Its ring, and the outline and dot of
+  the button snapped to, are drawn under them; before, a button in the middle of its
+  cell could hide the letters.
+- Help sheet: a close button (✕) in its top right corner closes it with a click, also
+  when it was opened from the tray. Only the button takes clicks; the rest of the sheet
+  lets them through as before. X11 for now (Windows and macOS overlays take no clicks).
+
 ## v1.3.1 - 2026-12-19
 
 - Grid: usual targets lose their rank number badge; the yellow ring and yellow label
