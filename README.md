@@ -7,8 +7,6 @@ One self-contained Rust binary per platform.
 Inspired by keyboard-driven tools such as keynav, warpd and Mouseless; vim_mouse is
 independent and not affiliated with any of them.
 
-(Up to v1.1.0 vim_mouse was a Python / Qt app; it is in the git history.)
-
 ## Build and run
 
 ```sh
