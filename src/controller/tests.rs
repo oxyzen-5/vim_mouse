@@ -1,4 +1,4 @@
-//! Behaviour tests, ported from the Python suite (tests/test_vim_mouse.py).
+//! Behaviour tests for every mode, with a fake pointer and a simulated clock.
 
 use super::*;
 use crate::platform::Rect;

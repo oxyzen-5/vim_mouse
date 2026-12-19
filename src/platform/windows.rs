@@ -299,6 +299,7 @@ struct Tray {
     _icon: tray_icon::TrayIcon,
     enabled: tray_icon::menu::CheckMenuItem,
     help: tray_icon::menu::MenuId,
+    settings: tray_icon::menu::MenuId,
     quit: tray_icon::menu::MenuId,
 }
 
@@ -306,9 +307,10 @@ fn make_tray() -> Result<Tray, String> {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuItem};
     let enabled = CheckMenuItem::new("Enabled", true, true, None);
     let help = MenuItem::new("Key help", true, None);
+    let settings = MenuItem::new("Settings…", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
-    menu.append_items(&[&enabled, &help, &quit]).map_err(|e| e.to_string())?;
+    menu.append_items(&[&enabled, &help, &settings, &quit]).map_err(|e| e.to_string())?;
     let icon = tray_icon::Icon::from_rgba(super::icon::tray_rgba(32), 32, 32).map_err(|e| e.to_string())?;
     let tray = tray_icon::TrayIconBuilder::new()
         .with_menu(Box::new(menu))
@@ -316,7 +318,7 @@ fn make_tray() -> Result<Tray, String> {
         .with_tooltip("vim_mouse")
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Tray { _icon: tray, help: help.id().clone(), quit: quit.id().clone(), enabled })
+    Ok(Tray { _icon: tray, help: help.id().clone(), settings: settings.id().clone(), quit: quit.id().clone(), enabled })
 }
 
 struct Windows {
@@ -452,6 +454,8 @@ impl Windows {
                 out.push(Event::SetEnabled(t.enabled.is_checked()));
             } else if ev.id == t.help {
                 out.push(Event::ToggleHelp);
+            } else if ev.id == t.settings {
+                out.push(Event::OpenSettings);
             } else if ev.id == t.quit {
                 out.push(Event::Quit);
             }

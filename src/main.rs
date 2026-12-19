@@ -22,7 +22,7 @@
 //!           m , . /  scroll up, down, left, right
 //!           Esc or tap Ctrl -> idle, tap Shift -> grid
 //!
-//! The config file is the same YAML as the Python version's
+//! Settings: `vim_mouse --settings`, or the YAML config file
 //! (`vim_mouse --print-default-config` prints a starting file).
 
 mod app;

@@ -125,7 +125,7 @@ fn key_name(code: u16, shift: bool) -> Option<String> {
     if !named.is_empty() {
         return Some(named.to_string());
     }
-    // (unshifted, shifted); letters stay lowercase like the Python ids
+    // (unshifted, shifted); letters stay lowercase like the other platforms' ids
     let (lo, hi) = match code {
         0 => ('a', 'a'), 1 => ('s', 's'), 2 => ('d', 'd'), 3 => ('f', 'f'), 4 => ('h', 'h'),
         5 => ('g', 'g'), 6 => ('z', 'z'), 7 => ('x', 'x'), 8 => ('c', 'c'), 9 => ('v', 'v'),
@@ -194,6 +194,7 @@ struct Tray {
     _icon: TrayIcon,
     enabled: CheckMenuItem,
     help: MenuId,
+    settings: MenuId,
     quit: MenuId,
 }
 
@@ -289,8 +290,9 @@ fn make_tray() -> Result<Tray, String> {
     let menu = Menu::new();
     let enabled = CheckMenuItem::new("Enabled", true, true, None);
     let help = MenuItem::new("Key help", true, None);
+    let settings = MenuItem::new("Settings…", true, None);
     let quit = MenuItem::new("Quit", true, None);
-    menu.append_items(&[&enabled, &help, &quit]).map_err(|e| e.to_string())?;
+    menu.append_items(&[&enabled, &help, &settings, &quit]).map_err(|e| e.to_string())?;
     let size = 36;
     let icon = Icon::from_rgba(super::icon::tray_rgba(size), size, size).map_err(|e| e.to_string())?;
     let tray_icon = TrayIconBuilder::new()
@@ -300,7 +302,7 @@ fn make_tray() -> Result<Tray, String> {
         .with_tooltip("vim_mouse")
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Tray { _icon: tray_icon, help: help.id().clone(), quit: quit.id().clone(), enabled })
+    Ok(Tray { _icon: tray_icon, help: help.id().clone(), settings: settings.id().clone(), quit: quit.id().clone(), enabled })
 }
 
 impl Drop for MacPlatform {
@@ -394,6 +396,8 @@ impl MacPlatform {
                     out.push(Event::SetEnabled(tray.enabled.is_checked()));
                 } else if ev.id == tray.help {
                     out.push(Event::ToggleHelp);
+                } else if ev.id == tray.settings {
+                    out.push(Event::OpenSettings);
                 } else if ev.id == tray.quit {
                     out.push(Event::Quit);
                 }

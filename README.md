@@ -1,31 +1,48 @@
 # vim_mouse
 
-Control the mouse from the keyboard on Linux (X11) and Windows, in the style of
+Control the mouse from the keyboard on Linux (X11), Windows and macOS, in the style of
 [Mouseless](https://mouseless.click): a grid overlay for jumping anywhere, and a
-free mode for smooth movement, clicks, drags and scrolling.
+free mode for smooth movement, clicks, drags and scrolling. One self-contained Rust
+binary per platform.
 
-## Run
+(Up to v1.1.0 vim_mouse was a Python / Qt app; it is in the git history.)
+
+## Build and run
 
 ```sh
-pip install -r requirements.txt
-python3 vim_mouse.py
+cargo build --release
+./target/release/vim_mouse
 ```
 
-Quit from the tray icon, or with Ctrl+C in the terminal. The tray menu also
-turns the hotkeys off and on.
-
-A Rust version with the same keys and config file lives in [`rust/`](rust/README.md):
-one binary, no Python or Qt, and code for Linux (X11), Windows and macOS.
+Quit from the tray icon (where the desktop shows one) or with Ctrl+C in the terminal.
 
 | Platform | Status |
 | --- | --- |
-| Linux, X11 session | Supported; tested live |
-| Windows 10 / 11 | Supported in code and unit tests; not yet tried on a real Windows machine |
+| Linux, X11 session | Supported; used daily |
+| Windows 10 / 11 | Written and type-checked; not yet run on a real Windows machine |
+| macOS | Written and type-checked; not yet run on a real Mac |
 | Linux, Wayland | Not supported (no global key capture or overlay); use an X11 session |
-| macOS | Not supported |
 
-On Linux, keys are kept from other apps with an X11 keyboard grab. On Windows,
-pynput's low-level keyboard hook blocks them while grid or free mode is on.
+### Linux (X11)
+
+Pure Rust (x11rb): no `-dev` packages are needed to build. The X server needs the
+XInput2, XTEST and SHAPE extensions (every desktop X server has them), and see-through
+overlays need a compositor (GNOME, KDE and most desktops run one).
+
+The tray icon uses StatusNotifierItem. Stock GNOME shows none without an AppIndicator
+extension; vim_mouse still registers, and the icon appears once a tray host runs.
+
+### Windows
+
+Build on Windows with `cargo build --release`. The keyboard is read with a low-level
+keyboard hook and overlays are layered windows; the process is per-monitor DPI aware,
+so sizes follow the display scale.
+
+### macOS
+
+Build on a Mac with `cargo build --release`. vim_mouse needs **Accessibility** (and on
+recent macOS **Input Monitoring**) permission: System Settings › Privacy & Security.
+The first start asks for it; grant it and start vim_mouse again. Alt is the Option key.
 
 ## Keys
 
@@ -56,7 +73,7 @@ All keys pass through to your apps until you tap a hotkey on its own
 
 ## What you see
 
-- **Grid**: each cell shows its two keys in bright letters (row, then column).
+- **Grid**: each cell shows its two keys in light letters (row, then column).
   After the first key only that row stays lit, with its second letters enlarged. Picking a
   cell opens a rounded 3x3 panel and the pointer moves to each pick. After a digit
   the picked box splits into a finer 3x3 (same 1-9 layout, smaller digits), so a point between
@@ -87,38 +104,67 @@ All keys pass through to your apps until you tap a hotkey on its own
 
 ## Configure
 
+The config file is YAML (`config.example.yaml` holds every default):
+
+| Platform | Path |
+| --- | --- |
+| Linux | `~/.config/vim_mouse/config.yaml` |
+| Windows | `%APPDATA%\vim_mouse\config.yaml` |
+| macOS | `~/Library/Application Support/vim_mouse/config.yaml` |
+
+`VIM_MOUSE_CONFIG` overrides the path. Change only what you need; missing entries keep
+their defaults.
+
+**Settings window:** tray → *Settings…*, or `vim_mouse --settings [general|grid|free|look]`.
+Every setting has a slider, key field or colour picker; settings that cannot work keep
+Save off, and a key used twice in one mode gets a warning. Save rewrites the whole file
+(comments in it are not kept).
+
+**Live reload:** a running vim_mouse checks the file twice a second and applies a change
+as soon as it is idle (no grid or free mode, no keys held), with a "settings reloaded"
+toast. A file that does not parse is ignored with a warning; the running settings stay.
+
 ```sh
-mkdir -p ~/.config/vim_mouse
-cp config.example.yaml ~/.config/vim_mouse/config.yaml
+vim_mouse --settings [TAB]         # the settings window
+vim_mouse --print-default-config   # every setting with its default
+vim_mouse --config-path            # where the config is read from
+vim_mouse --version
+vim_mouse --preview DIR            # write PNGs of every overlay state to DIR (no windows)
 ```
 
-On Windows the file is `%APPDATA%\vim_mouse\config.yaml`:
-
-```bat
-mkdir "%APPDATA%\vim_mouse"
-copy config.example.yaml "%APPDATA%\vim_mouse\config.yaml"
-```
-
-Change only what you need; missing entries keep their defaults.
-`python3 vim_mouse.py --print-default-config` prints the defaults.
-Set `VIM_MOUSE_CONFIG` to use another path.
+`VIM_MOUSE_DEBUG=1` prints every key event (Linux).
 
 ## Test
 
 ```sh
-python3 tests/test_vim_mouse.py
+cargo test
 ```
 
-The tests use stand-ins for `pynput` and `pynput.mouse` (in `tests/stubs`) and an
-offscreen Qt, so they need only PyQt5 and PyYAML.
+The tests cover config loading, the grid and zoom geometry, every mode of the
+controller (with a fake pointer and a simulated clock)
+and rendering of every overlay.
+
+To type-check the other platforms from Linux:
+
+```sh
+rustup target add x86_64-pc-windows-msvc x86_64-apple-darwin
+CARGO_TARGET_DIR=target-win cargo check --target x86_64-pc-windows-msvc
+CARGO_TARGET_DIR=target-mac cargo check --target x86_64-apple-darwin
+```
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `vim_mouse.py` | The app |
-| `rust/` | The Rust version ([its README](rust/README.md)) |
-| `config.example.yaml` | Default settings |
+| `src/main.rs` | Command line |
+| `src/app.rs` | Main loop; puts the controller's state on screen |
+| `src/controller.rs` | Modes and key handling |
+| `src/grid.rs` | Grid state and geometry, nested 3x3 zoom |
+| `src/render.rs` | Drawing: grid, HUD, ripples, toasts, help sheet (tiny-skia) |
+| `src/config.rs`, `src/keys.rs` | Config file and key names |
+| `src/reload.rs` | Watches the config file for live reload |
+| `src/settings.rs` | Settings window (egui) |
+| `src/platform/` | One backend per OS: `x11.rs`, `windows.rs`, `macos.rs` |
+| `config.example.yaml` | Every setting with its default |
 | `CHANGELOG.md` | What changed in each version |
-| `tests/` | Behaviour tests and library stand-ins |
-| `archive/` | Retired prototypes (Tkinter v1-v7, Qt v1-v3, `monitors.py`, `paste.py`), kept for reference only |
+| `assets/` | DejaVu Sans Bold for all text, DejaVu Sans ExtraLight for the grid letters (Bitstream Vera licence) |

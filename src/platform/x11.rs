@@ -645,7 +645,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keysyms_map_to_python_key_ids() {
+    fn keysyms_map_to_key_ids() {
         assert_eq!(keysym_id(0x61).as_deref(), Some("a"));
         assert_eq!(keysym_id(0x41).as_deref(), Some("a")); // Shift+a
         assert_eq!(keysym_id(0x3f).as_deref(), Some("?"));

@@ -1,4 +1,4 @@
-//! Key ids: the same names the Python vim_mouse uses in its config.
+//! Key ids: the key names used in the config file.
 //!
 //! A key id is a short lowercase string: a character for printable keys
 //! ("a", ",", "/", "?" when Shift is down) or a name for the others
@@ -66,7 +66,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_normalise_like_the_python_version() {
+    fn names_normalise() {
         assert_eq!(norm("A"), "a");
         assert_eq!(norm("Shift_L"), "shift");
         assert_eq!(norm("shift_r"), "shift_r");

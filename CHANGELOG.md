@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Python version retired: `vim_mouse.py`, its tests, `requirements.txt` and `archive/` are
+  removed (they stay in the git history). The Rust code moved from `rust/` to the repo root.
+- Windows and macOS tray menus gain *Settings…* too.
+
 - Rust: settings window (egui), from the tray's *Settings…* or `vim_mouse --settings`.
   Sliders, key fields and colour pickers for every setting, with checks for settings that
   cannot work and warnings for a key used twice in one mode.

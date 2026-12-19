@@ -1,4 +1,4 @@
-//! Settings: the same YAML file and defaults as the Python vim_mouse.
+//! Settings: the YAML config file and its defaults.
 //! Missing entries keep their defaults; a bad file falls back to the defaults.
 
 use serde::{Deserialize, Serialize};
@@ -313,8 +313,8 @@ mod tests {
     }
 
     #[test]
-    fn python_example_config_parses() {
-        let text = include_str!("../../config.example.yaml");
+    fn example_config_is_the_defaults() {
+        let text = include_str!("../config.example.yaml");
         assert_eq!(Config::from_yaml(text).unwrap(), Config::default());
     }
 

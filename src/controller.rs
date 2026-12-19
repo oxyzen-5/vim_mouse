@@ -1,4 +1,4 @@
-//! Modes and key handling: a port of the Python `Controller`.
+//! Modes and key handling.
 //!
 //! Platform-free: keys come in through `on_key`, time through `poll`, and the
 //! pointer / keyboard grab go out through `Io`. Qt timers became deadlines that
