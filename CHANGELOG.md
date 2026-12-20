@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.5.0 - 2026-12-20
 
 - Free mode: counted moves, as in Vim. Type a count, then h / j / k / l to jump that many
   steps at once (`5 l` = 200 px right with the default 40 px `free.count_step`, also in the
