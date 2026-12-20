@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Free mode: counted moves, as in Vim. Type a count, then h / j / k / l to jump that many
+  steps at once (`5 l` = 200 px right with the default 40 px `free.count_step`, also in the
+  settings window). The speed keys scale the step like the speed: hold `a` for a quarter
+  (`5 l` = 50 px), `a` + `w` for an eighth, s / d / f for longer. The count shows in the
+  HUD chip (`FREE · 5×`); Esc or any other key drops it. Holding the key after the jump
+  doesn't glide until it is let go.
+- Free mode: the arrow keys move the pointer too, like h / j / k / l (held or after a
+  count), unless free mode binds them to something else.
+
 ## v1.4.0 - 2026-12-19
 
 - Hints: on GNOME the top bar's buttons and tray icons get labels as well as the focused

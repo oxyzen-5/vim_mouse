@@ -375,6 +375,7 @@ fn free(ui: &mut egui::Ui, cfg: &mut Config) {
     num(ui, "Faster step", "Each faster key held adds this × speed", &mut f.boost_factor, 0.0..=10.0, "×", false);
     num(ui, "Slow factor", "Speed × this while the slow key is held (smaller = finer)", &mut f.slow_factor, 0.01..=1.0, "×", true);
     num(ui, "Slower factor", "Slow speed × this while the slower key is held with the slow key", &mut f.slower_factor, 0.01..=1.0, "×", true);
+    num(ui, "Count step", "Digits, then h j k l: jump count × this (× the speed keys held)", &mut f.count_step, 1.0..=500.0, " px", true);
     label(ui, "", "");
     ui.weak(format!(
         "slower: {:.1} px/s · slow: {:.0} px/s · normal: {:.0} px/s · all faster keys: {:.0} px/s",

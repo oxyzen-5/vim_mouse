@@ -275,6 +275,13 @@ pub struct Controller {
     move_acc: [f64; 2],
     scroll_acc: [f64; 2],
     pub buttons_down: BTreeSet<Button>,
+    /// Digits typed in free mode: the next move key jumps that many steps.
+    pub free_count: u32,
+    /// Move keys that made a counted jump: they don't glide until let go.
+    jumped: HashSet<String>,
+    /// A jumped key just let go, and when: X11 autorepeat sends release+press pairs, and
+    /// a press right after it is the same hold (still no glide).
+    jump_release: Option<(String, Instant)>,
     last_activity: Instant,
     last_tick: Instant,
     next_tick: Option<Instant>,
@@ -291,6 +298,27 @@ impl Controller {
             [norm(&hk.grid), norm(&hk.free), norm(&g.move_only), norm(&g.next_monitor)].into();
         if let Some(t) = &hk_toggle {
             tap_keys.insert(t.clone());
+        }
+        let mut f_dir: HashMap<String, (f64, f64)> = [
+            (norm(&f.left), (-1.0, 0.0)),
+            (norm(&f.right), (1.0, 0.0)),
+            (norm(&f.up), (0.0, -1.0)),
+            (norm(&f.down), (0.0, 1.0)),
+        ]
+        .into();
+        // the arrow keys move too, unless free mode binds them to something else
+        let bound: HashSet<String> = [
+            &f.slow, &f.slower, &f.click_left, &f.click_right, &f.click_middle,
+            &f.scroll_up, &f.scroll_down, &f.scroll_left, &f.scroll_right, &f.exit, &hk.help,
+        ]
+        .into_iter()
+        .chain(&f.boost)
+        .map(|k| norm(k))
+        .collect();
+        for (k, d) in [("left", (-1.0, 0.0)), ("right", (1.0, 0.0)), ("up", (0.0, -1.0)), ("down", (0.0, 1.0))] {
+            if !bound.contains(k) {
+                f_dir.entry(k.to_string()).or_insert(d);
+            }
         }
         Controller {
             cfg: cfg.clone(),
@@ -318,13 +346,7 @@ impl Controller {
             g_hints: norm(&g.hints),
             g_sub_keys: g.subgrid_keys.chars().map(|c| norm(&c.to_string())).collect(),
             tap_keys,
-            f_dir: [
-                (norm(&f.left), (-1.0, 0.0)),
-                (norm(&f.right), (1.0, 0.0)),
-                (norm(&f.up), (0.0, -1.0)),
-                (norm(&f.down), (0.0, 1.0)),
-            ]
-            .into(),
+            f_dir,
             f_boost: f.boost.iter().map(|k| norm(k)).collect(),
             f_slow: norm(&f.slow),
             f_slower: norm(&f.slower),
@@ -372,6 +394,9 @@ impl Controller {
             move_acc: [0.0; 2],
             scroll_acc: [0.0; 2],
             buttons_down: BTreeSet::new(),
+            free_count: 0,
+            jumped: HashSet::new(),
+            jump_release: None,
             last_activity: now,
             last_tick: now,
             next_tick: None,
@@ -469,6 +494,9 @@ impl Controller {
     }
 
     fn release(&mut self, kid: &str) {
+        if self.jumped.remove(kid) {
+            self.jump_release = Some((kid.to_string(), self.now));
+        }
         if self.mode == Mode::Free && self.f_buttons.contains_key(kid) {
             // wait a moment: an autorepeat press for the same key cancels the release
             self.button_checks.push((self.now + Duration::from_millis(40), kid.to_string()));
@@ -1307,6 +1335,9 @@ impl Controller {
         self.vel = [0.0; 2];
         self.move_acc = [0.0; 2];
         self.scroll_acc = [0.0; 2];
+        self.free_count = 0;
+        self.jumped.clear();
+        self.jump_release = None;
         self.last_activity = self.now;
         self.last_tick = self.now;
         self.next_tick = Some(self.now + Duration::from_millis(self.cfg.free.tick_ms));
@@ -1329,6 +1360,8 @@ impl Controller {
             io.button(b, false);
         }
         self.button_checks.clear();
+        self.free_count = 0;
+        self.jumped.clear();
         self.ui.badge(None);
         self.mode = Mode::Idle;
         self.update_hud();
@@ -1343,7 +1376,41 @@ impl Controller {
         }
         if kid == self.hk_help {
             self.ui.toggle_help();
-        } else if kid == self.f_exit && self.ui.help {
+            return;
+        }
+        if let Some(&(x, y)) = self.f_dir.get(kid) {
+            if self.free_count > 0 {
+                self.counted_jump(kid, x, y, io);
+            } else if let Some((k, at)) = self.jump_release.take() {
+                if k == kid && self.now.duration_since(at) <= Duration::from_millis(40) {
+                    self.jumped.insert(k); // an autorepeat pair: still the jump's hold
+                }
+            }
+            return;
+        }
+        if self.is_speed_key(kid) {
+            return; // held around a count: it scales the jump
+        }
+        if let Some(d) = kid.parse::<u32>().ok().filter(|_| kid.len() == 1 && !self.is_free_key(kid)) {
+            if self.free_count > 0 || d > 0 {
+                self.free_count = (self.free_count * 10 + d).min(MAX_COUNT);
+                self.update_hud();
+                if !self.cfg.theme.hud {
+                    let msg = format!("{} ×  ·  a move key jumps {} steps", self.free_count, self.free_count);
+                    self.ui.toast(&msg, Kind::Free, 1500, self.now);
+                }
+            }
+            return;
+        }
+        if self.free_count > 0 {
+            // any other key drops the count; Esc only drops it
+            self.free_count = 0;
+            self.update_hud();
+            if kid == self.f_exit {
+                return;
+            }
+        }
+        if kid == self.f_exit && self.ui.help {
             self.ui.hide_help();
         } else if kid == self.f_exit {
             self.exit_free(io);
@@ -1372,6 +1439,32 @@ impl Controller {
         }
     }
 
+    /// Digits, then a move key: jump count steps that way at once, scaled like the
+    /// glide by the speed keys held (slow, slower, faster). The key then doesn't glide
+    /// until it is let go.
+    fn counted_jump(&mut self, kid: &str, x: f64, y: f64, io: &mut dyn Io) {
+        let n = std::mem::take(&mut self.free_count);
+        let dist = (n as f64 * self.cfg.free.count_step * self.speed_factor()).round().max(1.0);
+        let (cx, cy) = io.cursor();
+        io.move_to(cx + (x * dist) as i32, cy + (y * dist) as i32);
+        self.jumped.insert(kid.to_string());
+        self.update_hud();
+    }
+
+    fn is_speed_key(&self, kid: &str) -> bool {
+        self.f_boost.contains(kid) || kid == self.f_slow || kid == self.f_slower
+    }
+
+    /// Bound to something in free mode (a digit bound to a key is that key, not a count).
+    fn is_free_key(&self, kid: &str) -> bool {
+        self.f_dir.contains_key(kid)
+            || self.is_speed_key(kid)
+            || self.f_buttons.contains_key(kid)
+            || self.f_scroll.contains_key(kid)
+            || kid == self.f_exit
+            || kid == self.hk_help
+    }
+
     fn maybe_button_up(&mut self, kid: &str, io: &mut dyn Io) {
         let Some(&btn) = self.f_buttons.get(kid) else { return };
         if self.mode == Mode::Free && !self.held.contains(kid) && self.buttons_down.contains(&btn) {
@@ -1397,6 +1490,9 @@ impl Controller {
         } else if boosts > 0 {
             label += " · fast";
             label += &"+".repeat(boosts - 1);
+        }
+        if self.free_count > 0 {
+            label += &format!(" · {}×", self.free_count);
         }
         let buttons = [(Button::Left, "L"), (Button::Right, "R"), (Button::Middle, "M")]
             .iter()
@@ -1443,7 +1539,7 @@ impl Controller {
         let f = &self.cfg.free;
         let factor = self.speed_factor();
         let (mut dx, mut dy) = (0.0, 0.0);
-        for k in &self.held {
+        for k in self.held.iter().filter(|k| !self.jumped.contains(*k)) {
             if let Some((x, y)) = self.f_dir.get(k) {
                 dx += x;
                 dy += y;

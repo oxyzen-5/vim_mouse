@@ -98,6 +98,8 @@ pub struct Free {
     pub slow_factor: f64,
     /// Extra factor while `slower` is held with `slow`.
     pub slower_factor: f64,
+    /// Digits, then a move key: jump count × this many px (× the speed keys held).
+    pub count_step: f64,
     /// 0.1 loose ... 1.0 instant.
     pub easing: f64,
     /// Notches per second.
@@ -207,6 +209,7 @@ impl Default for Free {
             boost_factor: 1.5,
             slow_factor: 0.25,
             slower_factor: 0.5,
+            count_step: 40.0,
             easing: 0.2,
             scroll_speed: 12.0,
             auto_off_s: 0.0,

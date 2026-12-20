@@ -82,7 +82,8 @@ All keys pass through to your apps until you tap a hotkey on its own
 | Grid | tap Alt | Keep the pointer here and close |
 | Grid | tap Shift | Next monitor |
 | Grid | Esc | Close and put the pointer back |
-| Free | hold h j k l | Move |
+| Free | hold h j k l, or the arrow keys | Move |
+| Free | digits, then h j k l or an arrow | Jump that many steps (`5 l`: 5 × 40 px right, `count_step`). Hold `a` (or `a` + `w`, or s / d / f) for a finer (or longer) step, as with the speed. The count shows in the HUD chip; Esc drops it |
 | Free | hold s / d / f | Faster (they stack) |
 | Free | hold a | Slower |
 | Free | hold a + w | Slower still (half of `a`'s speed) |

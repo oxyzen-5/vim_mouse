@@ -1555,3 +1555,139 @@ fn a_drag_can_drop_on_a_hint() {
     assert_ne!(from, t.io.pos);
     assert_eq!(t.count(|c| *c == Call::Up(Button::Left)), 1);
 }
+
+// ---- free mode counts ---------------------------------------------------------------
+#[test]
+fn count_then_l_jumps_that_many_steps() {
+    let mut t = free();
+    t.tap("5");
+    t.press("l");
+    assert_eq!(t.io.pos, (10 + 5 * 40, 10));
+    // held after the jump: no glide until let go
+    run_steps(&mut t, 30);
+    assert_eq!(t.io.pos, (210, 10));
+    t.release("l");
+    assert_eq!(t.ctl.free_count, 0);
+    // pressed again later: glides as usual
+    t.wait(100);
+    t.press("l");
+    run_steps(&mut t, 30);
+    assert!(t.io.pos.0 > 210);
+}
+
+#[test]
+fn autorepeat_pairs_after_a_jump_do_not_start_a_glide() {
+    let mut t = free();
+    t.tap("5");
+    t.press("l");
+    for _ in 0..10 {
+        t.release("l"); // X11 autorepeat: release + press at once
+        t.press("l");
+        run_steps(&mut t, 3);
+    }
+    assert_eq!(t.io.pos, (210, 10));
+    t.release("l");
+    t.wait(100);
+    t.press("l"); // a new press later glides
+    run_steps(&mut t, 30);
+    assert!(t.io.pos.0 > 210);
+}
+
+#[test]
+fn two_digit_count_and_other_directions() {
+    let mut t = free();
+    t.io.pos = (500, 500);
+    t.tap("1");
+    t.tap("2");
+    t.tap("h");
+    assert_eq!(t.io.pos, (500 - 12 * 40, 500));
+    t.tap("3");
+    t.tap("j");
+    assert_eq!(t.io.pos, (20, 620));
+    t.tap("2");
+    t.tap("k");
+    assert_eq!(t.io.pos, (20, 540));
+}
+
+#[test]
+fn count_step_scales_with_slow_slower_and_boost() {
+    let jump = |mods: &[&str]| {
+        let mut t = free();
+        for m in mods {
+            t.press(m);
+        }
+        t.tap("4");
+        t.tap("l");
+        t.io.pos.0 - 10
+    };
+    assert_eq!(jump(&[]), 160);
+    assert_eq!(jump(&["a"]), 40); // × 0.25
+    assert_eq!(jump(&["a", "w"]), 20); // × 0.25 × 0.5
+    assert_eq!(jump(&["s"]), 400); // × 2.5
+}
+
+#[test]
+fn slow_key_pressed_between_digits_and_move_keeps_the_count() {
+    let mut t = free();
+    t.tap("8");
+    t.press("a");
+    t.tap("l");
+    assert_eq!(t.io.pos, (10 + 80, 10));
+}
+
+#[test]
+fn leading_zero_is_no_count_and_esc_drops_the_count() {
+    let mut t = free();
+    t.tap("0");
+    assert_eq!(t.ctl.free_count, 0);
+    t.tap("3");
+    t.tap("0");
+    assert_eq!(t.ctl.free_count, 30);
+    t.tap("esc");
+    assert_eq!(t.ctl.free_count, 0);
+    assert_eq!(t.mode(), Mode::Free, "Esc with a count only drops it");
+    t.tap("l");
+    assert_eq!(t.io.pos, (10, 10));
+    t.tap("esc");
+    assert_eq!(t.mode(), Mode::Idle);
+}
+
+#[test]
+fn hud_shows_the_count() {
+    let mut t = T::new();
+    t.tap("ctrl");
+    t.tap("7");
+    assert_eq!(hud(&t).unwrap().0, "FREE · 7×");
+    t.tap("l");
+    assert_eq!(hud(&t).unwrap().0, "FREE");
+}
+
+#[test]
+fn arrow_keys_move_and_take_a_count() {
+    let mut t = free();
+    t.press("right");
+    run_steps(&mut t, 60);
+    t.release("right");
+    assert!(moved_x(&t) > 100);
+    let x = t.io.pos.0;
+    t.tap("2");
+    t.tap("left");
+    assert_eq!(t.io.pos.0, x - 80);
+    let y = t.io.pos.1;
+    t.tap("down");
+    run_steps(&mut t, 1);
+    t.tap("3");
+    t.tap("up");
+    assert!(t.io.pos.1 <= y - 120 + 5);
+}
+
+#[test]
+fn an_arrow_bound_elsewhere_keeps_its_binding() {
+    let mut t = T::with(|c| {
+        c.free.tick_ms = 10_000;
+        c.free.scroll_down = "down".into();
+    });
+    t.tap("ctrl");
+    t.tap("down");
+    assert!(t.io.calls.contains(&Call::Scroll(0, -1)));
+}

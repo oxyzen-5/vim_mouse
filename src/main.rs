@@ -18,7 +18,9 @@
 //!           Before a pick: . repeat the last action (3 . = three times),
 //!           , the action before it, , , all of the last 5 numbered (digit runs one).
 //!
-//! Free      hold h j k l to move (eased, continuous)
+//! Free      hold h j k l (or the arrow keys) to move (eased, continuous)
+//!           digits then h j k l / arrows jump that many steps (5 l = 5 × 40 px right; a / a + w /
+//!           s d f held scale the step like the speed)
 //!           hold s / d / f to go faster (they stack), hold a to go slower (a + w: slower still)
 //!           Space / r / e = left / right / middle button (hold to drag)
 //!           m , . /  scroll up, down, left, right

@@ -770,7 +770,11 @@ pub fn help_sections(cfg: &Config) -> (Vec<Section>, String) {
     grid.push((up(&g.cancel), "close, pointer back where it was".into()));
     let join = |ks: &[&String], sep: &str| ks.iter().map(|k| up(k)).collect::<Vec<_>>().join(sep);
     let free = vec![
-        (join(&[&f.left, &f.down, &f.up, &f.right], " "), "move (hold)".to_string()),
+        (format!("{}  or arrows", join(&[&f.left, &f.down, &f.up, &f.right], " ")), "move (hold)".to_string()),
+        (
+            format!("digits, then {} / arrows", join(&[&f.left, &f.down, &f.up, &f.right], " ")),
+            format!("jump that many {} px steps (speed keys scale it)", f.count_step),
+        ),
         (
             format!("{}  /  {}", f.boost.iter().map(|k| up(k)).collect::<Vec<_>>().join(" "), up(&f.slow)),
             "faster (stack) / slower".into(),

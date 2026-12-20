@@ -49,6 +49,7 @@ free:
   boost_factor: 1.5
   slow_factor: 0.25
   slower_factor: 0.5
+  count_step: 40
   easing: 0.2
   scroll_speed: 12
   auto_off_s: 0
